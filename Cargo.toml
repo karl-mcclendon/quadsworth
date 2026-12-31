@@ -4,7 +4,8 @@ version = "0.2.0"
 edition = "2024"
 description = "A 3D modeling CLI for agents and artists with replayable mesh edits and geometric constraints"
 license = "Apache-2.0"
-repository = "https://github.com/unremarkablegames/quadsworth"
+homepage = "https://quadsworth.mcclendo.net/"
+repository = "https://github.com/karl-mcclendon/quadsworth"
 include = ["/src/**", "/tests/**", "/build.rs", "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md"]
 
 [dependencies]

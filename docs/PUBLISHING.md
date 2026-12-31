@@ -15,7 +15,7 @@
 ## GitHub
 
 - Use the public repository at
-  [unremarkablegames/quadsworth](https://github.com/unremarkablegames/quadsworth)
+  [karl-mcclendon/quadsworth](https://github.com/karl-mcclendon/quadsworth)
   with `main` as the default branch.
 - Check Issues, the [contribution policy](../CONTRIBUTING.md), the optional
   sponsorship link and [private reporting](../SECURITY.md).
@@ -24,10 +24,12 @@
 
 ## Website
 
-[GitHub Pages](https://www.unremarkablegames.com/quadsworth/) deploys
+[GitHub Pages](https://quadsworth.mcclendo.net/) deploys
 `website/` from `main` through the [Pages workflow](../.github/workflows/pages.yml).
-Keep the Pages environment limited to `main` and HTTPS enforced. The project
-inherits the organization's domain. Keep asset links relative.
+Keep the Pages environment limited to `main` and HTTPS enforced. The CNAME for
+`quadsworth.mcclendo.net` points to `karl-mcclendon.github.io`. Retain the
+GitHub Pages verification TXT record for this subdomain. Keep asset links
+relative.
 
 Preview with `python3 -m http.server 8000 --bind 127.0.0.1 --directory website`.
 Verify the four build stages, rotation, display modes, downloads and the

@@ -1,11 +1,11 @@
 # Contributing to Quadsworth
 
-Unremarkable Games maintains Quadsworth and sets its roadmap. The maintainer
+Karl McClendon maintains Quadsworth and sets its roadmap. The maintainer
 reviews code contributions selectively.
 
 ## Share feedback
 
-Use [GitHub Issues](https://github.com/unremarkablegames/quadsworth/issues)
+Use [GitHub Issues](https://github.com/karl-mcclendon/quadsworth/issues)
 for bug reports, feature requests and compatibility feedback. Report suspected
 vulnerabilities [privately](SECURITY.md).
 

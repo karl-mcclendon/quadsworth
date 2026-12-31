@@ -2,7 +2,7 @@
 
 ## Report a vulnerability
 
-[Report a vulnerability privately on GitHub](https://github.com/unremarkablegames/quadsworth/security/advisories/new).
+[Report a vulnerability privately on GitHub](https://github.com/karl-mcclendon/quadsworth/security/advisories/new).
 Include the commit, operating system, impact and minimal reproduction.
 Keep details, files and proposed fixes out of public issues and pull requests.
 

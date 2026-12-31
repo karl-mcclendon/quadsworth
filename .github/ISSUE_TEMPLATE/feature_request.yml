@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Requests are public. Use [private reporting](https://github.com/unremarkablegames/quadsworth/security/advisories/new) for vulnerabilities.
+        Requests are public. Use [private reporting](https://github.com/karl-mcclendon/quadsworth/security/advisories/new) for vulnerabilities.
         Keep private assets and references out of examples.
   - type: textarea
     id: workflow

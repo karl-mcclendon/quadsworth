@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Reports are public. Use [private reporting](https://github.com/unremarkablegames/quadsworth/security/advisories/new) for vulnerabilities.
+        Reports are public. Use [private reporting](https://github.com/karl-mcclendon/quadsworth/security/advisories/new) for vulnerabilities.
         Omit private assets, local paths and credentials.
   - type: textarea
     id: steps
