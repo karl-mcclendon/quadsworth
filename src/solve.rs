@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Serialize, Deserialize, Args)]
 #[serde(deny_unknown_fields)]
+#[group(id = "SolveArgs")]
 pub struct Solve {
     #[arg(long)]
     pub object: Option<String>,

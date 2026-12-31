@@ -18,6 +18,11 @@ allowed = set("""
 .github/FUNDING.yml .github/pull_request_template.md .github/workflows/ci.yml
 .gitignore AGENTS.md CONTRIBUTING.md Cargo.lock Cargo.toml LICENSE LICENSING.md
 Makefile README.md SECURITY.md build.rs dev docs/PUBLISHING.md
+examples/canopy.json examples/review.json
+examples/lighting/low-key.json examples/lighting/overcast.json examples/lighting/studio.json
+examples/materials/brushed-brass.json examples/materials/ribbed-knit.json
+examples/materials/stretch-fabric.json examples/materials/worn-leather.json
+examples/materials/woven-nylon.json
 examples/materials.json examples/profile.json examples/profile.png
 examples/rocket.json examples/rocket.mjs examples/rocket.png
 scripts/check-public-source.py tools/recipe.mjs

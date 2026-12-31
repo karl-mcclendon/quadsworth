@@ -9,7 +9,7 @@ use anyhow::{Context, Result, ensure};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     f32::consts::{PI, TAU},
     path::{Path, PathBuf},
 };
@@ -75,6 +75,8 @@ pub enum Edit {
     },
     Frame(Option<Frame>),
     Join(crate::join::Join),
+    Settle(Box<crate::settle::Settle>),
+    Tailor(Box<crate::settle::pattern::Pattern>),
     Clearance(crate::clearance::Clearance),
     Release {
         name: String,
@@ -172,6 +174,8 @@ impl Edit {
             ),
             Self::Frame(None) | Self::Density(_) | Self::Clearance(_) | Self::Release { .. } => {}
             Self::Join(op) => op.run(objects)?,
+            Self::Tailor(op) => return op.run(objects).map(Some),
+            Self::Settle(op) => return op.run(objects).map(Some),
             Self::Loft(op) => insert(
                 objects,
                 &op.name,
@@ -326,7 +330,50 @@ impl Edit {
         Ok(None)
     }
 }
+pub fn selection<'a>(parts: &'a Objects, patterns: &[String]) -> Result<BTreeSet<&'a str>> {
+    ensure!(!patterns.is_empty(), "empty object selection");
+    let mut names = BTreeSet::new();
+    for pattern in patterns {
+        let mut found = parts
+            .keys()
+            .map(String::as_str)
+            .filter(|name| matches(name, pattern))
+            .peekable();
+        ensure!(found.peek().is_some(), "no objects match {pattern}");
+        names.extend(found);
+    }
+    Ok(names)
+}
+
+pub fn matches(name: &str, pattern: &str) -> bool {
+    pattern
+        .strip_suffix('*')
+        .map_or(name == pattern, |prefix| name.starts_with(prefix))
+}
+
+pub fn canonical_patterns(patterns: &[String]) -> Vec<&str> {
+    let mut names: Vec<_> = patterns.iter().map(String::as_str).collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
 impl Project {
+    pub fn visible_frame(&self, parts: &mut Objects, only: &[String]) -> Result<Frame> {
+        let frame = if only.is_empty() {
+            self.camera(self.cursor).unwrap_or_else(|| framing(parts))
+        } else {
+            let selected: BTreeSet<_> = selection(parts, only)?
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            parts.retain(|name, _| selected.contains(name));
+            framing(parts)
+        };
+        for m in parts.values_mut() {
+            m.frame = Some(frame);
+        }
+        Ok(frame)
+    }
     pub fn camera(&self, cursor: usize) -> Option<Frame> {
         self.history[..cursor]
             .iter()
@@ -414,6 +461,7 @@ impl Project {
                 && dry_from.is_some_and(|first| i >= first)
             {
                 let group = stats.entry(i + 1).or_default();
+                group.simulations.extend(summary.simulations);
                 group.changed_vertices += summary.changed_vertices;
                 group.max_move_mm = group.max_move_mm.max(summary.max_move_mm);
                 group.max_error_mm = group.max_error_mm.max(summary.max_error_mm);

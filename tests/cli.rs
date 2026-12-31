@@ -6,6 +6,7 @@ fn runner(dir: &std::path::Path) -> impl Fn(&str, bool) -> Value {
     move |line: &str, success: bool| {
         let output = Command::new(env!("CARGO_BIN_EXE_quadsworth"))
             .current_dir(dir)
+            .arg("--no-daemon")
             .args(line.split_whitespace())
             .output()
             .unwrap();
@@ -508,5 +509,416 @@ fn localized_clearance_and_smooth_join() {
         fs::read(dir.join("live.glb")).unwrap(),
         fs::read(dir.join("replay.glb")).unwrap()
     );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn compare_registered_views_without_changing_geometry() {
+    let dir = std::env::temp_dir().join(format!("quadsworth-refs-{}", std::process::id()));
+    let run = runner(&dir);
+    let ok = |line: &str| run(line, true);
+    let mut pixels = vec![0; 100 * 100];
+    for y in 0..100 {
+        for x in 0..100 {
+            if (x as f32 - 49.5).hypot(y as f32 - 49.5) < 20. {
+                pixels[y * 100 + x] = 255;
+            }
+        }
+    }
+    let mut image = vec![];
+    let mut encoder = png::Encoder::new(&mut image, 100, 100);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&pixels).unwrap();
+    writer.finish().unwrap();
+    fs::write(dir.join("ref.png"), &image).unwrap();
+    ok("new ball.qw --radius 20");
+    ok("mark ball.qw tip xyz:0,0,20");
+    let before = fs::read(dir.join("ball.qw")).unwrap();
+    ok("reference add set.qref first ref.png --origin 55,50 --scale 1");
+    run("reference add set.qref first ref.png", false);
+    ok("reference mark set.qref first tip 50,50");
+    let initial =
+        ok("compare ball.qw set.qref first --overlay overlay.png --heatmap diff.png --rows 10");
+    fs::write(
+        dir.join("baseline.json"),
+        serde_json::to_vec(&initial).unwrap(),
+    )
+    .unwrap();
+    let again = ok("compare ball.qw set.qref first --baseline baseline.json --columns 10 --runs");
+    assert_eq!(again["comparison"]["mismatch_delta_px"], 0);
+    assert_eq!(
+        again["comparison"]["columns"][5]["reference"],
+        serde_json::json!([30, 69])
+    );
+    assert_eq!(
+        again["comparison"]["columns"][5]["reference_runs"],
+        serde_json::json!([[30, 69]])
+    );
+    let c = &initial["comparison"];
+    assert!(c["silhouette_iou"].as_f64().unwrap() < 0.8);
+    assert_eq!(c["errors"][0]["object"], "base");
+    assert!(c["errors"][0]["delta_mm"][0].as_f64().unwrap() < 0.);
+    assert_eq!(c["rows"][5]["model"], serde_json::json!([35, 74]));
+    assert!((c["marks"]["tip"]["error_px"].as_f64().unwrap() - 5.).abs() < 0.001);
+    fs::write(
+        dir.join("pairs.json"),
+        "[[[-20,0,0],[30,50]],[[20,0,0],[70,50]]]",
+    )
+    .unwrap();
+    ok("reference fit set.qref first pairs.json");
+    run(
+        "compare ball.qw set.qref first --baseline baseline.json",
+        false,
+    );
+    ok("reference add set.qref second ref.png --view back --mask ref.png --ignore 0,0,50,100");
+    let all = ok("compare ball.qw set.qref *");
+    assert!(
+        all["comparison"]["first"]["silhouette_iou"]
+            .as_f64()
+            .unwrap()
+            > 0.99
+    );
+    assert_eq!(all["comparison"]["second"]["ignored_px"], 5000);
+    fs::write(dir.join("side.png"), &image).unwrap();
+    ok("reference add set.qref side side.png --view back");
+    for flags in [
+        "--overlay ref.png",
+        "--overlay side.png",
+        "--preview ref.png --heatmap fresh.png",
+        "--preview side.png",
+        "--overlay fresh.png --heatmap ./fresh.png",
+    ] {
+        run(&format!("compare ball.qw set.qref first {flags}"), false);
+    }
+    assert!(!dir.join("fresh.png").exists());
+    assert_eq!(fs::read(dir.join("side.png")).unwrap(), image);
+    let ordered = ok("compare ball.qw set.qref first --only base,*");
+    fs::write(dir.join("ordered.json"), ordered.to_string()).unwrap();
+    assert_eq!(
+        ok("compare ball.qw set.qref first --only *,base,base --baseline ordered.json")["comparison"]
+            ["mismatch_delta_px"],
+        0
+    );
+    run("compare ball.qw set.qref first --region 99,99,2,2", false);
+    run("compare ball.qw set.qref second --region 0,0,40,40", false);
+    assert_eq!(fs::read(dir.join("ref.png")).unwrap(), image);
+    fs::write(dir.join("ref.png"), "changed").unwrap();
+    run("compare ball.qw set.qref first", false);
+    assert_eq!(fs::read(dir.join("ball.qw")).unwrap(), before);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn internal_features_distinguish_edits_with_identical_outlines() {
+    let dir = std::env::temp_dir().join(format!("quadsworth-detail-{}", std::process::id()));
+    let run = runner(&dir);
+    let ok = |line: &str| run(line, true);
+    let mut pixels = vec![255u8; 10000];
+    pixels[5100..5300].fill(0);
+    let mut image = vec![];
+    let mut encoder = png::Encoder::new(&mut image, 100, 100);
+    encoder.set_color(png::ColorType::Grayscale);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&pixels).unwrap();
+    writer.finish().unwrap();
+    fs::write(dir.join("ref.png"), image).unwrap();
+    fs::write(dir.join("bands.json"),r#"[
+        {"loft":{"name":"tile","steps":8,"around":8,"color":[0.8,0.8,0.8],"rows":[[[-35,35,0],[35,35,0]],[[-35,-35,0],[35,-35,0]]]}},
+        {"sweep":{"name":"wire","color":[0.01,0.01,0.01],"path":[[-20,0,1,1,1],[20,0,1,1,1]],"segments":32,"steps":4,"up":[0,0,1]}}
+    ]"#).unwrap();
+    fs::write(dir.join("tracks.json"),r#"{
+        "band":{"mode":"center","radius":5,"objects":["wire"],"points":[[39,52],[61,52]]},
+        "groove":{"mode":"valley","width":1,"radius":4,"objects":["tile"],"points":[[39,52],[61,52]]},
+        "relief":{"mode":"ridge","radius":5,"width":0.75,"objects":["wire"],"points":[[39,52],[61,52]]},
+        "stripe":{"mode":"dark","radius":5,"width":2.5,"snap":2,"points":[[39,51],[61,51]]}
+    }"#).unwrap();
+    ok("compose part.qw bands.json");
+    ok("reference add views.qref front ref.png");
+    let outline = ok("compare part.qw views.qref front");
+    let command = "features part.qw views.qref front tracks.json --samples";
+    let before = ok(command);
+    let tracks = &before["features"]["tracks"];
+    assert_eq!(tracks["groove"]["matched"], 0);
+    assert_eq!(tracks["groove"]["loss_px"], 4.);
+    assert_eq!(tracks["band"]["matched"], 9);
+    assert_eq!(tracks["relief"]["loss_px"], 2.);
+    assert_eq!(tracks["stripe"]["missing"], 0);
+    assert!(tracks["band"]["worst"]["delta_mm"][1].as_f64().unwrap() < -1.8);
+    fs::write(
+        dir.join("before.json"),
+        serde_json::to_vec(&before).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("move.json"),
+        r#"[{"translate":{"object":"wire","delta":[0,-2,0]}}]"#,
+    )
+    .unwrap();
+    ok("apply part.qw move.json");
+    let after = ok(&format!("{command} --baseline before.json"));
+    assert_eq!(
+        outline["comparison"]["silhouette_iou"],
+        ok("compare part.qw views.qref front")["comparison"]["silhouette_iou"]
+    );
+    assert!(
+        after["features"]["tracks"]["band"]["loss_px"]
+            .as_f64()
+            .unwrap()
+            < 0.2
+    );
+    assert!(
+        after["features"]["summary"]["loss_delta_px"]
+            .as_f64()
+            .unwrap()
+            < -0.7
+    );
+    assert_eq!(
+        ok("layers part.qw views.qref front --objects wire --against tile --far")["layers"]["violations"],
+        0
+    );
+    assert_eq!(
+        ok("crossings part.qw --objects wire --against tile")["crossings"]["object_pairs"],
+        0
+    );
+    fs::write(
+        dir.join("tracks.json"),
+        r#"{"other":{"points":[[10,10],[20,20]],"mode":"dark","radius":3}}"#,
+    )
+    .unwrap();
+    run(&format!("{command} --baseline before.json"), false);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn textured_layout_roundtrip() {
+    let d = std::env::temp_dir().join(format!("qw-surface-{}", std::process::id()));
+    let run = runner(&d);
+    let ok = |line: &str| run(line, true);
+    let original = ok("new a.qw --segments 32");
+    let recipe = serde_json::json!({"tile_mm":[12,12],"size":32,"seed":17,"finish":{"sheen":0.2,"anisotropy":0.3},"layers":[{"pattern":"noise","period_mm":2,"height_mm":0.07,"color":0.1,"specular":0.5}]});
+    let layout = serde_json::json!([{"name":"Metal","include":["*"],"roughness":0.8,"surface":"plate.json"}]);
+    fs::write(d.join("layout.json"), layout.to_string()).unwrap();
+    fs::write(d.join("plate.json"), recipe.to_string()).unwrap();
+    let export = "export a.qw a.glb --layout layout.json";
+    let report = ok(export);
+    assert_eq!(report["textures"], 4);
+    assert_eq!(report["surfaces"]["Metal"]["singular_triangles"], 0);
+    let bytes = fs::read(d.join("a.glb")).unwrap();
+    ok(export);
+    assert_eq!(bytes, fs::read(d.join("a.glb")).unwrap());
+    let end = 20 + u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let doc: Value = serde_json::from_slice(&bytes[20..end]).unwrap();
+    let attrs = &doc["meshes"][0]["primitives"][0]["attributes"];
+    for name in ["TEXCOORD_0", "TANGENT"] {
+        let idx = attrs[name].as_u64().unwrap() as usize;
+        assert_eq!(doc["accessors"][idx]["count"], doc["accessors"][0]["count"]);
+    }
+    assert_eq!(doc["extensionsUsed"].as_array().unwrap().len(), 3);
+    for image in doc["images"].as_array().unwrap() {
+        let view = &doc["bufferViews"][image["bufferView"].as_u64().unwrap() as usize];
+        let offset = end + 8 + view["byteOffset"].as_u64().unwrap() as usize;
+        assert_eq!(offset % 4, 0);
+        assert_eq!(&bytes[offset..offset + 8], b"\x89PNG\r\n\x1a\n");
+    }
+    let imported = ok("new imported.qw --from a.glb");
+    assert_eq!(original["triangles"], imported["triangles"]);
+    let mut broken = recipe;
+    broken["layers"][0]["period_mm"] = 0.into();
+    fs::write(d.join("plate.json"), broken.to_string()).unwrap();
+    run(export, false);
+    assert_eq!(bytes, fs::read(d.join("a.glb")).unwrap());
+    fs::remove_dir_all(&d).unwrap();
+}
+#[test]
+fn guard_appearance_inputs_before_gpu_allocation() {
+    let dir = std::env::temp_dir().join(format!("qw-limits-{}", std::process::id()));
+    let run = runner(&dir);
+    run("new a.qw --segments 24", true);
+    for line in [
+        "render a.qw a.png --pbr --size 0",
+        "render a.qw a.png --pbr --shadow-size 511",
+        "render a.qw a.png --pbr --light 1,1,1",
+        "diagnose a.qw --appearance --view sheet",
+        "diagnose a.qw --appearance --size 128 --probe 128,0",
+        "diagnose a.qw --appearance --passes .",
+        "diagnose a.qw --appearance --objects base",
+        "diagnose a.qw --lighting missing.json",
+    ] {
+        run(line, false);
+    }
+    assert!(!dir.join("a.png").exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires a WebGPU adapter"]
+fn inspect_material_and_shadow_controls() {
+    let dir = std::env::temp_dir().join(format!("qw-optics-{}", std::process::id()));
+    let run = runner(&dir);
+    let ok = |line: &str| run(line, true);
+    let scene = serde_json::json!([
+ {"sphere":{"name":"receiver","center":[0,0,0],"radius":28,"segments":64,"color":[0.3,0.41,0.49]}},
+ {"sphere":{"name":"caster","center":[-4,19,32],"radius":9,"segments":48,"color":[0.84,0.43,0.1]}},
+ {"frame":{"center":[0,0,0],"span":80}}]);
+    fs::write(dir.join("scene.json"), scene.to_string()).unwrap();
+    let layout = serde_json::json!([{"name":"fabric","include":["receiver"],"surface":"fiber.json","roughness":0.6},{"name":"metal","include":["caster"],"roughness":0.35,"metallic":0.96}]);
+    fs::write(dir.join("layout.json"), layout.to_string()).unwrap();
+    fs::write(dir.join("fiber.json"),serde_json::json!({"size":32,"tile_mm":[4,4],"layers":[{"pattern":"plain","period_mm":0.5,"height_mm":0.01,"color":0.04}]}).to_string()).unwrap();
+    ok("compose a.qw scene.json");
+    let render = ok("render a.qw a.png --pbr --size 129 --shadow-size 512 --layout layout.json");
+    assert_eq!(render["pbr"]["textures"], 3);
+    let png = fs::read(dir.join("a.png")).unwrap();
+    assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 387);
+    let inspect = "diagnose a.qw --appearance --size 256 --shadow-size 512 --layout layout.json --probe 128,128";
+    let result = ok(&format!("{inspect} --passes channels"));
+    let a = &result["appearance"];
+    assert_eq!(a["probe"]["object"], "receiver");
+    assert_eq!(a["probe"]["material"], "fabric");
+    assert!((a["probe"]["world_mm"][2].as_f64().unwrap() - 28.).abs() < 0.2);
+    assert!(a["shadow"]["attenuation"]["peak"].as_f64().unwrap() > 0.1);
+    assert!(a["motion"]["matched_px"].as_u64().unwrap() > 1000);
+    for file in [
+        "beauty",
+        "normal",
+        "unshadowed",
+        "shadow",
+        "albedo",
+        "shifted",
+    ] {
+        assert!(dir.join(format!("channels/{file}.png")).is_file());
+    }
+    let off = ok(&format!("{inspect} --shadow-mode off"));
+    assert_eq!(off["appearance"]["shadow"]["attenuation"]["peak"], 0.);
+    assert_eq!(off["appearance"]["variation"]["shadow_delta"], 0.);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn preflight_export_aliases_and_texture_preview() {
+    let dir = std::env::temp_dir().join(format!("qw-safe-export-{}", std::process::id()));
+    let run = runner(&dir);
+    run("new src.qw --segments 16", true);
+    run("export src.qw src.glb", true);
+    run("new model.qw --from src.glb", true);
+    run(
+        "sphere model.qw extra --center 0,0,35 --radius 2 --segments 16",
+        true,
+    );
+    let source = fs::read(dir.join("src.glb")).unwrap();
+    let project = fs::read(dir.join("model.qw")).unwrap();
+    #[cfg(unix)]
+    {
+        fs::hard_link(dir.join("src.glb"), dir.join("alias.glb")).unwrap();
+        std::os::unix::fs::symlink("model.qw", dir.join("linked.glb")).unwrap();
+        run("export model.qw alias.glb", false);
+        run("export model.qw linked.glb", false);
+    }
+    fs::write(
+        dir.join("layout.json"),
+        r#"[{"name":"paint","include":["*"],"surface":"tile.json","roughness":0.5}]"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("tile.json"),
+        r#"{"size":16,"tile_mm":[3,3],"maps":{"base_color":"map.png"}}"#,
+    )
+    .unwrap();
+    let mut map = vec![];
+    let encoder = png::Encoder::new(&mut map, 1, 1);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[128]).unwrap();
+    writer.finish().unwrap();
+    fs::write(dir.join("map.png"), &map).unwrap();
+    run(
+        "export model.qw fresh.glb --layout layout.json --preview map.png",
+        false,
+    );
+    assert!(!dir.join("fresh.glb").exists());
+    assert_eq!(fs::read(dir.join("map.png")).unwrap(), map);
+    assert_eq!(fs::read(dir.join("src.glb")).unwrap(), source);
+    assert_eq!(fs::read(dir.join("model.qw")).unwrap(), project);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn clearance_frame_is_shared_by_measure_and_pick() {
+    let dir = std::env::temp_dir().join(format!("qw-measure-{}", std::process::id()));
+    let run = runner(&dir);
+    run("new a.qw --radius 10 --segments 32", true);
+    run(
+        "sphere a.qw cover --radius 5 --segments 32 --center 0,0,0",
+        true,
+    );
+    run(
+        "clearance a.qw seat --objects cover --against base --along 1,0,0 --gap 20",
+        true,
+    );
+    for mode in ["", "--no-cache"] {
+        let hit = run(
+            &format!("pick a.qw front:853,512 --object cover {mode}"),
+            true,
+        );
+        assert_eq!(hit["hit"]["object"], "cover");
+        let m = run(
+            &format!("measure a.qw front:853,512 xyz:35,0,5 --object cover {mode}"),
+            true,
+        );
+        assert_eq!(m["measurement"]["distance_mm"], 0.0);
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn audit_and_export_validate_surfaces_and_exclude_self_contacts() {
+    let dir = std::env::temp_dir().join(format!("qw-surface-check-{}", std::process::id()));
+    let run = runner(&dir);
+    run("new a.qw --segments 32 --radius 10", true);
+    let layout = dir.join("layout.json");
+    let tile = dir.join("tile.json");
+    fs::write(&layout,r#"[{"name":"shell","include":["base"],"surface":"tile.json","roughness":0.5,"against":["*"]}]"#).unwrap();
+    fs::write(dir.join("bad.png"), b"broken").unwrap();
+    let audit = "material-audit a.qw --layout layout.json --fail-on-issues";
+    let export = "export a.qw a.glb --layout layout.json";
+    for invalid in [
+        r#""finish":{"roughness":2}"#,
+        r#""layers":[{"pattern":"noise","period_mm":0}]"#,
+        r#""maps":{"base_color":"bad.png"}"#,
+        r#""wear":{"ao":1,"ao_self":false}"#,
+    ] {
+        fs::write(&tile, format!(r#"{{"size":16,"tile_mm":[5,5],{invalid}}}"#)).unwrap();
+        run(audit, false);
+        run(export, false);
+        assert!(!dir.join("a.glb").exists());
+    }
+    fs::write(
+        &tile,
+        r#"{"size":16,"tile_mm":[5,5],"wear":{"contact_dirt":0.5}}"#,
+    )
+    .unwrap();
+    run(audit, true);
+    let report = run(export, true);
+    assert_eq!(
+        report["surfaces"]["shell"]["wear"]["base"]["contact_vertices"],
+        0
+    );
+    run(
+        "sphere a.qw far --center 0,0,40 --radius 5 --segments 32",
+        true,
+    );
+    fs::write(
+        &tile,
+        r#"{"size":16,"tile_mm":[5,5],"wear":{"contact_dirt":0.5,"ao":1,"ao_self":false}}"#,
+    )
+    .unwrap();
+    for pattern in ["*", "far"] {
+        let layers = serde_json::json!([{"name":"shell","include":["base"],"surface":"tile.json","roughness":0.5,"against":[pattern]},{"name":"other","include":["far"],"roughness":0.5}]);
+        fs::write(&layout, layers.to_string()).unwrap();
+        let report = run(export, true);
+        let wear = &report["surfaces"]["shell"]["wear"]["base"];
+        assert_eq!(wear["contact_vertices"], 0);
+        assert_eq!(wear["ao_max"], 0.);
+    }
     fs::remove_dir_all(&dir).unwrap();
 }

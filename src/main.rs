@@ -1,24 +1,53 @@
+mod appearance;
+mod binding;
 mod cache;
 mod clearance;
+mod collider;
+mod contact;
+mod crossings;
+mod daemon;
+mod diagnostics;
+mod features;
 mod fit;
 mod glb;
+mod gpu_material;
 mod join;
+mod layers;
+mod material;
 mod mesh;
+mod output;
+mod pbr;
 mod probe;
+mod proxy;
+mod reference;
+mod reference_camera;
+mod reference_errors;
+mod reference_image;
+mod reference_raster;
+mod regions;
+mod regression;
 mod render;
+mod review;
 mod scene;
 mod sculpt;
 mod section;
+mod session;
+mod settle;
 mod solve;
+mod studio;
+mod subdivision;
 mod surface;
+mod swatch;
 #[cfg(test)]
 mod tests;
+mod uv;
+mod wear;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use glam::Vec3;
 use mesh::{Frame, Mesh, View, parse_vec};
-use scene::{Edit, Objects, framing};
+use scene::{Edit, Objects};
 use serde_json::json;
 use std::{
     fs,
@@ -34,6 +63,12 @@ use std::{
 struct Cli {
     #[command(subcommand)]
     command: Command,
+    #[arg(
+        long,
+        global = true,
+        help = "Run locally without a persistent renderer"
+    )]
+    no_daemon: bool,
     #[arg(long, global = true, value_name = "SHEET.PNG")]
     preview: Option<PathBuf>,
     #[arg(
@@ -63,14 +98,158 @@ impl Camera {
             span: self.span.unwrap_or(base.span),
         };
         ensure!(
-            frame.span.is_finite() && frame.span > 0.,
-            "span must be positive"
+            frame.center.is_finite() && frame.span.is_finite() && frame.span > 0.,
+            "camera center must be finite and span must be positive"
         );
         Ok(frame)
     }
 }
+#[derive(Args)]
+struct SelectionPair {
+    #[arg(long, value_delimiter = ',', required = true)]
+    objects: Vec<String>,
+    #[arg(long, value_delimiter = ',', required = true)]
+    against: Vec<String>,
+    #[arg(long, default_value_t = 10)]
+    limit: usize,
+}
 #[derive(Subcommand)]
 enum Command {
+    #[command(about = "Manage the automatically started local rendering process")]
+    Daemon {
+        #[arg(value_enum)]
+        action: daemon::Action,
+    },
+    #[command(about = "Pin a persistent surface region from a world-space point in millimeters")]
+    Region {
+        file: PathBuf,
+        output: PathBuf,
+        #[arg(long)]
+        object: String,
+        #[arg(long,value_parser=parse_vec,allow_hyphen_values=true)]
+        at: Vec3,
+        #[arg(long)]
+        radius: f32,
+    },
+    #[command(about = "Run a reproducible appearance suite and compare it to an earlier report")]
+    Review {
+        file: PathBuf,
+        #[arg(long)]
+        suite: PathBuf,
+        #[arg(long)]
+        baseline: Option<PathBuf>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        shadow_mode: Option<pbr::ShadowMode>,
+        #[arg(long)]
+        fail_on_regression: bool,
+    },
+    #[command(about = "Rank surface pinches, sharp bends, panel strain, gaps and crossings")]
+    Diagnose {
+        file: PathBuf,
+        #[command(flatten)]
+        options: diagnostics::Options,
+        #[arg(
+            long,
+            help = "Inspect lighting, material response and subpixel variation"
+        )]
+        appearance: bool,
+        #[arg(long, requires = "appearance")]
+        view: Option<String>,
+        #[arg(long, requires = "appearance", value_delimiter = ',')]
+        only: Vec<String>,
+        #[command(flatten)]
+        camera: Camera,
+        #[command(flatten)]
+        optics: pbr::Options,
+        #[arg(
+            long,
+            requires = "appearance",
+            help = "Save isolated channels in an empty directory"
+        )]
+        passes: Option<PathBuf>,
+        #[arg(
+            long,
+            requires = "appearance",
+            value_delimiter = ',',
+            value_name = "X,Y"
+        )]
+        probe: Option<Vec<usize>>,
+    },
+    #[command(about = "Preview sewn panels and measure fit without editing the project")]
+    Tailor {
+        file: PathBuf,
+        spec: PathBuf,
+        #[arg(long)]
+        positions: bool,
+    },
+    #[command(about = "Sample axial rings from closed cross sections as a simulation spec")]
+    Proxy {
+        file: PathBuf,
+        #[command(flatten)]
+        rings: proxy::Rings,
+    },
+    #[command(about = "Bake and evaluate a scaled surface recipe")]
+    Material {
+        recipe: PathBuf,
+        output: PathBuf,
+        #[arg(long)]
+        maps: Option<PathBuf>,
+    },
+    #[command(about = "Simulate a physical proxy from JSON without loading a project")]
+    Simulate {
+        spec: PathBuf,
+        #[arg(long, help = "Include final node positions in mm")]
+        positions: bool,
+    },
+    #[command(about = "Measure visible curves and surface relief against image guides")]
+    Features {
+        file: PathBuf,
+        #[command(flatten)]
+        view: reference::Registration,
+        tracks: PathBuf,
+        #[arg(long)]
+        samples: bool,
+        #[arg(long)]
+        baseline: Option<PathBuf>,
+    },
+    #[command(about = "Measure depth order and separation between two object selections")]
+    Layers {
+        file: PathBuf,
+        #[command(flatten)]
+        view: reference::Registration,
+        #[arg(long,value_parser=reference::rect)]
+        region: Option<[usize; 4]>,
+        #[arg(
+            long,
+            help = "Measure from the farthest source surface to the nearest target surface"
+        )]
+        far: bool,
+        #[command(flatten)]
+        pair: SelectionPair,
+        #[arg(long, default_value_t = 0.)]
+        gap: f32,
+    },
+    #[command(about = "Locate transverse triangle crossings between two object selections")]
+    Crossings {
+        file: PathBuf,
+        #[command(flatten)]
+        pair: SelectionPair,
+    },
+    #[command(about = "Register, calibrate and annotate image references")]
+    Reference {
+        #[command(subcommand)]
+        action: reference::Action,
+    },
+    #[command(about = "Measure a model against a registered image")]
+    Compare {
+        file: PathBuf,
+        #[command(flatten)]
+        options: reference::Compare,
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+    },
     #[command(about = "Build a new scene from one or more ordered recipe arrays")]
     Compose {
         file: PathBuf,
@@ -109,6 +288,16 @@ enum Command {
     },
     #[command(about = "Remove a named clearance rule and its displacement")]
     Release { file: PathBuf, name: String },
+    #[command(about = "Audit material coverage, surface mapping and texel density")]
+    MaterialAudit {
+        file: PathBuf,
+        #[arg(long)]
+        layout: PathBuf,
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        #[command(flatten)]
+        options: glb::AuditOptions,
+    },
     #[command(about = "Check boundaries, winding and degenerate faces per mesh")]
     Audit {
         file: PathBuf,
@@ -243,14 +432,24 @@ enum Command {
     Render {
         file: PathBuf,
         output: PathBuf,
-        #[arg(long, value_enum, default_value = "sheet")]
-        view: View,
+        #[arg(
+            long,
+            default_value = "sheet",
+            help = "Standard view or named lighting camera"
+        )]
+        view: String,
+        #[command(flatten)]
+        optics: pbr::Options,
+        #[arg(long, help = "Use physically based materials and shadow maps")]
+        pbr: bool,
+        #[arg(long, value_enum, conflicts_with = "clay")]
+        channel: Option<pbr::Channel>,
         #[arg(long, value_delimiter = ',')]
         only: Vec<String>,
         #[command(flatten)]
         camera: Camera,
-        #[arg(long,default_value="-0.55,0.74,0.5",value_parser=parse_vec,allow_hyphen_values=true)]
-        light: Vec3,
+        #[arg(long,value_parser=parse_vec,allow_hyphen_values=true)]
+        light: Option<Vec3>,
         #[arg(long)]
         clay: bool,
     },
@@ -268,7 +467,7 @@ enum Command {
     },
 }
 
-fn save(p: &scene::Project, path: &Path) -> Result<()> {
+fn save(p: &impl serde::Serialize, path: &Path) -> Result<()> {
     let data = serde_json::to_vec_pretty(p)?;
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     let mut f = fs::File::create_new(&tmp)?;
@@ -310,13 +509,77 @@ fn merge(parts: &Objects) -> Mesh {
 fn main() -> Result<()> {
     use Command::*;
     let cli = Cli::parse();
+    if matches!(
+        &cli.command,
+        Daemon { .. }
+            | Review { .. }
+            | Region { .. }
+            | Render { .. }
+            | Diagnose {
+                appearance: true,
+                ..
+            }
+    ) {
+        let result = if matches!(&cli.command, Region { .. }) {
+            session::Session::default().execute(&cli, false)?
+        } else {
+            daemon::run(&cli)?
+        };
+        if !result.is_null() {
+            println!("{result}");
+        }
+        if matches!(
+            cli.command,
+            Review {
+                fail_on_regression: true,
+                ..
+            }
+        ) && result["passed"] == false
+        {
+            std::process::exit(2);
+        }
+        return Ok(());
+    }
     let file = match &cli.command {
-        Compose { file, .. }
+        Daemon { .. } | Region { .. } | Review { .. } | Render { .. } => unreachable!(),
+        Material {
+            recipe,
+            output,
+            maps,
+        } => {
+            extension(output, "png")?;
+            println!("{}", material::preview(recipe, output, maps.as_deref())?);
+            return Ok(());
+        }
+        Simulate { spec, positions } => {
+            let input: settle::Settle = if spec == Path::new("-") {
+                serde_json::from_reader(std::io::stdin().lock())?
+            } else {
+                serde_json::from_slice(
+                    &fs::read(spec).with_context(|| spec.display().to_string())?,
+                )?
+            };
+            println!("{}", input.simulate(*positions)?);
+            return Ok(());
+        }
+        Reference { action } => {
+            println!("{}", action.run()?);
+            return Ok(());
+        }
+        Diagnose { file, .. }
+        | Tailor { file, .. }
+        | Proxy { file, .. }
+        | Layers { file, .. }
+        | Crossings { file, .. }
+        | Features { file, .. }
+        | Compare { file, .. }
+        | Compose { file, .. }
         | New { file, .. }
         | Fork { file, .. }
         | Join { file, .. }
         | Clearance { file, .. }
         | Release { file, .. }
+        | MaterialAudit { file, .. }
         | Audit { file, .. }
         | Project { file, .. }
         | Inspect { file }
@@ -333,7 +596,6 @@ fn main() -> Result<()> {
         | Clear { file, .. }
         | Undo { file, .. }
         | Redo { file, .. }
-        | Render { file, .. }
         | Export { file, .. } => file.clone(),
     };
     extension(&file, "qw")?;
@@ -383,6 +645,47 @@ fn main() -> Result<()> {
         serde_json::from_value(v)?
     };
     ensure!(project.cursor <= project.history.len(), "invalid history");
+    let mut plan = output::Plan::default();
+    plan.inputs.push(file.clone());
+    plan.inputs
+        .extend(project.source.as_ref().map(|p| dir.join(p)));
+    if let Some(p) = &cli.preview {
+        extension(p, "png")?;
+        plan.outputs.push(p.clone());
+    }
+    match &cli.command {
+        Export { output, layout, .. } => {
+            extension(output, "glb")?;
+            plan.outputs.push(output.clone());
+            if cli.preview.is_some()
+                && let Some(path) = layout
+            {
+                plan.inputs.extend(glb::layout_inputs(path)?);
+            }
+        }
+        Compare { options, .. } => options.preflight(&mut plan)?,
+        Features {
+            view,
+            tracks,
+            baseline,
+            ..
+        } if cli.preview.is_some() => {
+            view.protect(&mut plan)?;
+            plan.inputs.push(tracks.clone());
+            plan.inputs.extend(baseline.clone());
+        }
+        Layers { view, .. } if cli.preview.is_some() => view.protect(&mut plan)?,
+        Apply { recipes, .. } | Compose { recipes, .. } => {
+            plan.inputs.extend(recipes.iter().cloned())
+        }
+        MaterialAudit { layout, .. } if cli.preview.is_some() => {
+            plan.inputs.extend(glb::layout_inputs(layout)?)
+        }
+        Project { points, .. } if points != Path::new("-") => plan.inputs.push(points.clone()),
+        Fork { output, .. } => plan.outputs.push(output.clone()),
+        _ => (),
+    }
+    plan.check()?;
     let dry_from = matches!(
         &cli.command,
         Join { dry_run: true, .. }
@@ -513,28 +816,94 @@ fn main() -> Result<()> {
     let mut cache = (!cli.no_cache).then(|| cache::Cache::new(dir));
     let (mut parts, stats) = project.build(dir, cache.as_mut(), dry_from)?;
     let gaps = clearance::evaluate(&project, &mut parts)?;
-    let mut frame = project
-        .camera(project.cursor)
-        .unwrap_or_else(|| framing(&parts));
-    if let Audit { only, .. } | Project { only, .. } | Render { only, .. } | Export { only, .. } =
-        &cli.command
-        && !only.is_empty()
+    if let Tailor {
+        spec, positions, ..
+    } = &cli.command
     {
-        let matches = glb::matches;
-        for pattern in only {
-            ensure!(
-                parts.keys().any(|s| matches(s, pattern)),
-                "unknown object {pattern}"
-            );
-        }
-        parts.retain(|name, _| only.iter().any(|s| matches(name, s)));
-        frame = framing(&parts);
+        let input: settle::pattern::Pattern = if spec == Path::new("-") {
+            serde_json::from_reader(std::io::stdin().lock())?
+        } else {
+            serde_json::from_slice(&fs::read(spec).with_context(|| spec.display().to_string())?)?
+        };
+        println!("{}", input.preview(&parts, *positions)?);
+        return Ok(());
     }
+    if let Proxy { rings, .. } = &cli.command {
+        println!("{}", rings.run(&parts)?);
+        return Ok(());
+    }
+    let only = match &cli.command {
+        Compare { only, .. }
+        | MaterialAudit { only, .. }
+        | Audit { only, .. }
+        | Project { only, .. }
+        | Diagnose { only, .. }
+        | Export { only, .. } => only.as_slice(),
+        _ => &[],
+    };
+    let frame = project.visible_frame(&mut parts, only)?;
     let mut report = json!({"file":file,"vertices":parts.values().map(|m|m.p.len()).sum::<usize>(),"triangles":parts.values().map(|m|m.f.len()).sum::<usize>(),"edits":project.cursor,"redo":project.history.len()-project.cursor});
     if !gaps.is_empty() {
         report["clearances"] = json!(gaps);
     }
     match &cli.command {
+        Diagnose {
+            options,
+            camera,
+            optics,
+            ..
+        } => {
+            ensure!(
+                !optics.active() && camera.span.is_none() && camera.center.is_none(),
+                "render controls require --appearance"
+            );
+            report["diagnostics"] = options.run(&parts, &project)?;
+        }
+        Compare { options, only, .. } => report["comparison"] = options.run(&parts, only)?,
+        Features {
+            view,
+            tracks,
+            samples,
+            baseline,
+            ..
+        } => {
+            report["features"] =
+                features::features(&parts, view, tracks, *samples, baseline.as_deref())?
+        }
+        Layers {
+            view,
+            region,
+            far,
+            pair,
+            gap,
+            ..
+        } => {
+            let (camera, rect, _, _) = view.calibrated(*region)?;
+            report["layers"] = layers::layers(
+                &parts,
+                &camera,
+                rect,
+                (&pair.objects, &pair.against),
+                *far,
+                *gap,
+                pair.limit,
+            )?;
+        }
+        Crossings { pair, .. } => {
+            report["crossings"] =
+                crossings::crossings(&parts, &pair.objects, &pair.against, pair.limit)?
+        }
+        MaterialAudit {
+            layout, options, ..
+        } => {
+            let result = glb::audit(&parts, &project, layout, options)?;
+            let fail = options.fail_on_issues && result["passed"] == false;
+            report["materials"] = result;
+            if fail {
+                println!("{report}");
+                std::process::exit(2);
+            }
+        }
         Audit { .. } => report["audit"] = probe::audit(&parts),
         Project { points, along, .. } => {
             let input: Vec<Vec3> = if points == Path::new("-") {
@@ -654,53 +1023,21 @@ fn main() -> Result<()> {
             }
             report["fork"] = json!(output);
         }
-        Render {
-            view,
-            output,
-            camera,
-            light,
-            clay,
-            ..
-        } => {
-            extension(output, "png")?;
-            report["frame"] = json!(camera.frame(frame)?);
-            render::render(
-                &merge(&parts),
-                *view,
-                output,
-                camera.frame(frame)?,
-                *light,
-                *clay,
-            )?;
-            report["render"] = json!(output);
-        }
         Export { output, layout, .. } => {
-            extension(output, "glb")?;
-            if let Some(src) = &project.source
-                && output.exists()
-            {
-                ensure!(
-                    dir.join(src).canonicalize()? != output.canonicalize()?,
-                    "refusing to overwrite source"
-                );
-            }
             if let Some(config) = layout {
-                ensure!(
-                    !output.exists() || output.canonicalize()? != config.canonicalize()?,
-                    "refusing to overwrite layout"
-                );
-                let (grouped, materials) = glb::arrange(&parts, config)?;
-                glb::export(&grouped, output, Some(&materials))?;
-                report["meshes"] = json!(grouped.len());
+                let info = glb::arranged_export(&parts, &project, config, output)?;
+                report
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(info.as_object().unwrap().clone());
             } else {
-                glb::export(&parts, output, None)?;
+                glb::export(&parts, output)?;
             }
             report["export"] = json!(output);
         }
         _ => (),
     }
     if let Some(path) = cli.preview {
-        extension(&path, "png")?;
         render::render(
             &merge(&parts),
             View::Sheet,

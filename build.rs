@@ -18,7 +18,13 @@ fn fingerprint(path: &Path, hash: &mut blake3::Hasher) -> std::io::Result<()> {
 
 fn main() -> std::io::Result<()> {
     let mut hash = blake3::Hasher::new();
-    for input in ["Cargo.toml", "Cargo.lock", "build.rs", "src"] {
+    for input in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "build.rs",
+        "src",
+        "examples/lighting/studio.json",
+    ] {
         println!("cargo::rerun-if-changed={input}");
         fingerprint(Path::new(input), &mut hash)?;
     }

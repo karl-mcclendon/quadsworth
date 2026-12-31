@@ -16,6 +16,10 @@ pub struct Fit {
     profile: Vec<(f32, f32)>,
     lower_profile: Option<Vec<(f32, f32)>>,
     blend: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transition_mm: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seat_offset_mm: Option<f32>,
     #[serde(default)]
     relax: u16,
     border: Option<Border>,
@@ -165,6 +169,17 @@ impl Fit {
             self.object != self.target && self.blend > 0. && self.outline.len() >= 3,
             "expected a closed contour and positive blend"
         );
+        let transition = self.transition_mm.unwrap_or(1.);
+        let seat = self.seat_offset_mm.unwrap_or(-0.02 * transition);
+        ensure!(
+            self.blend.is_finite()
+                && transition.is_finite()
+                && transition >= 1e-6
+                && seat.is_finite(),
+            "expected finite fit distances and transition_mm >= 1e-6"
+        );
+        let max_fade = (self.blend * 0.65).max(f32::MIN_POSITIVE);
+        let min_fade = (0.1 * transition).min(max_fade);
         let (center, radius) = parts
             .get(&self.target)
             .and_then(|m| m.sphere)
@@ -249,24 +264,28 @@ impl Fit {
             let v = relative(p);
             let radial = v.truncate().length();
             let sphere = center.z + (radius * radius - radial * radial).max(0.).sqrt();
-            let upper = smooth(0.5 + (q.y - center.y) * 0.2);
+            let upper = smooth(0.5 + (q.y - center.y) * 0.2 / transition);
             let h = profile(&self.profile, d);
             let bottom = self.lower_profile.as_ref().map_or(h, |s| profile(s, d));
             let offset = bottom + (h - bottom) * upper;
             let fade = smooth(
                 (radius - radial)
-                    / (radius - q.distance(center.truncate())).clamp(0.1, self.blend * 0.65),
+                    / (radius - q.distance(center.truncate())).clamp(min_fade, max_fade),
             );
             let blend = (1. - smooth(d / self.blend)) * fade;
             let mut z = p.z + (sphere + offset - p.z) * blend;
             if radial < radius {
-                let floor = sphere + offset.min(d * 0.5 + 0.02).min(0.75);
-                let soft = (d * 0.4).min(1.0);
+                let floor = sphere
+                    + offset
+                        .min(d * 0.5 + 0.02 * transition)
+                        .min(0.75 * transition);
+                let soft = (d * 0.4).min(transition);
                 z = z.max(floor)
-                    + (soft - (z - floor).abs()).max(0.).powi(2) / (4. * soft.max(0.0001));
+                    + (soft - (z - floor).abs()).max(0.).powi(2)
+                        / (4. * soft.max(0.0001 * transition));
             }
             if d == 0. {
-                z = sphere - 0.02;
+                z = sphere + seat;
             }
             Vec3::new(p.x, p.y, z)
         };
@@ -276,7 +295,11 @@ impl Fit {
             }
             let xy = relative(p).truncate() + center.truncate();
             let (d, _) = distance(xy, &points);
-            distances[i] = if d.abs() < 1e-5 { 1e-5 } else { d };
+            distances[i] = if d.abs() < 1e-5 * transition {
+                1e-5 * transition
+            } else {
+                d
+            };
         }
         let mut intersections = HashMap::new();
         for f in std::mem::take(&mut m.f) {
@@ -329,7 +352,7 @@ impl Fit {
                 let (_, q) = distance(xy, &points);
                 *p = deform(*p, d, q);
                 if let Some(b) = &self.border {
-                    let top = smooth(0.5 + (q.y - center.y) * 0.35);
+                    let top = smooth(0.5 + (q.y - center.y) * 0.35 / transition);
                     let tint = b.lower.lerp(b.upper, top);
                     m.colors[i] = tint.lerp(m.colors[i], smooth(d / b.width));
                 }
@@ -355,7 +378,7 @@ impl Fit {
                     }
                     let v = relative(m.p[i]);
                     let weight = 0.72
-                        * smooth(d / 0.55)
+                        * smooth(d / (0.55 * transition))
                         * smooth(
                             (radius + self.blend - v.truncate().length()) / (self.blend * 0.5),
                         );
@@ -391,5 +414,65 @@ impl Fit {
         compact(m);
         m.sphere = None;
         m.check()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::Sphere;
+
+    fn cut(scale: f32, blend: f32, distances: Option<(f32, f32)>) -> Result<Mesh> {
+        let sphere = |radius: f32, z: f32| {
+            Sphere {
+                radius: radius * scale,
+                center: Vec3::Z * z * scale,
+                segments: 64,
+                color: None,
+            }
+            .build(64)
+        };
+        let mut parts = Objects::from([
+            ("body".into(), sphere(20., 0.)?),
+            ("insert".into(), sphere(10., 11.)?),
+        ]);
+        let s = 5. * scale;
+        let mut spec: Fit = serde_json::from_value(
+            serde_json::json!({"object":"body","target":"insert",
+            "outline":[[-s,-s],[-s,s],[s,s],[s,-s]],"profile":[[0,0],[scale,scale]],"blend":blend*scale}),
+        )?;
+        if let Some((transition, offset)) = distances {
+            spec.transition_mm = Some(transition);
+            spec.seat_offset_mm = Some(offset);
+        }
+        spec.run(&mut parts)?;
+        Ok(parts.remove("body").unwrap())
+    }
+
+    #[test]
+    fn narrow_blend_and_seat_scale_with_recipe() -> Result<()> {
+        let legacy = cut(1., 0.1, None)?;
+        let explicit = cut(1., 0.1, Some((1., -0.02)))?;
+        assert_eq!(legacy.p, explicit.p);
+        let flush = cut(1., 0.1, Some((1., 0.)))?;
+        let mut count = 0;
+        for (a, b) in legacy.p.iter().zip(&flush.p) {
+            if a != b {
+                count += 1;
+                assert!((b.z - a.z - 0.02).abs() < 0.00001);
+                assert!((b.distance(Vec3::Z * 11.) - 10.).abs() < 0.00001);
+            }
+        }
+        assert!(count > 0);
+        let scaled = cut(0.5, 0.1, Some((0.5, -0.01)))?;
+        assert_eq!(legacy.f, scaled.f);
+        assert!(
+            legacy
+                .p
+                .iter()
+                .zip(&scaled.p)
+                .all(|(a, b)| a.distance(*b * 2.) < 0.00001)
+        );
+        Ok(())
     }
 }

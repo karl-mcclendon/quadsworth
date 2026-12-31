@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Args, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[group(id = "SectionArgs")]
 pub struct Section {
     #[arg(long)]
     pub object: Option<String>,
@@ -23,6 +24,7 @@ pub struct Section {
 
 #[derive(Clone, Args, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[group(id = "ProfileArgs")]
 pub struct Profile {
     #[command(flatten)]
     pub section: Section,

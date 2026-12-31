@@ -872,6 +872,7 @@ dependencies = [
  "clap",
  "glam",
  "gltf",
+ "libc",
  "png",
  "pollster",
  "serde",

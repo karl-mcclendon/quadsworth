@@ -5,14 +5,50 @@ use std::collections::BTreeSet;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, clap::Args)]
 #[serde(deny_unknown_fields)]
+#[group(id = "JoinArgs")]
 pub struct Join {
     pub name: String,
     #[arg(long, help = "Sampling grid spacing in millimeters")]
     pub cell: f32,
     #[arg(long, help = "Width of the smooth union in millimeters")]
     pub blend: f32,
+    #[arg(
+        long,
+        help = "Use a C2-continuous smooth minimum across the blend band"
+    )]
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub c2: bool,
+    #[arg(
+        long,
+        help = "Blend width in mm at the center of the transition region"
+    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_blend: Option<f32>,
+    #[arg(
+        long,
+        default_value_t = 0,
+        help = "Biharmonic fairing passes within the blend band"
+    )]
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fair: u16,
+    #[arg(long, help = "Maximum fairing displacement in mm, default one cell")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_shift: Option<f32>,
+    #[arg(long, value_parser=crate::mesh::parse_vec,allow_hyphen_values=true,help="Center X,Y,Z of the optional transition region in mm")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub center: Option<Vec3>,
+    #[arg(long, value_parser=crate::mesh::parse_vec,allow_hyphen_values=true,help="Ellipsoid radii X,Y,Z in mm, fading to zero at the boundary")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radii: Option<Vec3>,
     #[arg(required=true,num_args=2..)]
     pub objects: Vec<String>,
+}
+
+fn is_false(x: &bool) -> bool {
+    !*x
+}
+fn is_zero(x: &u16) -> bool {
+    *x == 0
 }
 
 #[derive(Copy, Clone)]
@@ -30,19 +66,31 @@ impl Sample {
             mask: 0.,
         }
     }
-    fn combine(self, b: Self, k: f32) -> Self {
+    fn combine(self, b: Self, k: f32, c2: f32) -> (Self, f32) {
         if b.d >= self.d + k {
-            return self;
+            return (self, 0.);
         }
         if self.d >= b.d + k {
-            return b;
+            return (b, 1.);
         }
-        let t = 0.5 + 0.5 * (self.d - b.d) / k;
-        Self {
-            d: self.d + (b.d - self.d) * t - k * t * (1. - t),
-            color: self.color.lerp(b.color, t),
-            mask: self.mask + (b.mask - self.mask) * t,
+        let mut t = 0.5 + 0.5 * (self.d - b.d) / k;
+        let mut d = self.d + (b.d - self.d) * t - k * t * (1. - t);
+        if c2 > 0. {
+            let h = 1. - (self.d - b.d).abs() / k;
+            let cubic = self.d.min(b.d) - k * h * h * h / 6.;
+            let weight = 0.5 * h * h;
+            let influence = if self.d <= b.d { weight } else { 1. - weight };
+            d += (cubic - d) * c2;
+            t += (influence - t) * c2;
         }
+        (
+            Self {
+                d,
+                color: self.color.lerp(b.color, t),
+                mask: self.mask + (b.mask - self.mask) * t,
+            },
+            t,
+        )
     }
 }
 
@@ -100,12 +148,25 @@ struct Grid {
     cell: f32,
     dims: [usize; 3],
     data: Vec<Sample>,
+    seam: Vec<u8>,
 }
 
 impl Grid {
-    fn add(&mut self, m: &Mesh, k: f32) -> Result<()> {
+    fn add(&mut self, m: &Mesh, k: f32, op: &Join) -> Result<()> {
         let [nx, ny, nz] = self.dims;
-        let band = k + 2.;
+        let local = op.local_blend.unwrap_or(op.blend) / self.cell;
+        let max_k = k.max(local);
+        let band = max_k + 2.;
+        let region = op
+            .center
+            .zip(op.radii)
+            .filter(|_| local > k)
+            .map(|(center, radii)| {
+                (
+                    (center - self.origin) / self.cell,
+                    radii / self.cell + Vec3::splat(band),
+                )
+            });
         let points: Vec<_> = m.p.iter().map(|p| (*p - self.origin) / self.cell).collect();
         let mut winding = vec![0i32; self.data.len()];
         let mut field = vec![Sample::empty(band * band); self.data.len()];
@@ -147,6 +208,13 @@ impl Grid {
                     }
                 }
             }
+            let band = if region.is_some_and(|(center, radii)| {
+                (center.clamp(lo, hi) - center).abs().cmpgt(radii).any()
+            }) {
+                k + 2.
+            } else {
+                band
+            };
             let n = normal.normalize();
             let start = (lo - Vec3::splat(band))
                 .ceil()
@@ -207,7 +275,22 @@ impl Grid {
                     enclosed = true;
                     -distance
                 };
-                self.data[i] = self.data[i].combine(s, k);
+                let influence = if (op.c2 || op.local_blend.is_some())
+                    && (self.data[i].d - s.d).abs() < max_k
+                {
+                    let p = Vec3::new((i % nx) as f32, (row % ny) as f32, (row / ny) as f32);
+                    op.influence(self.origin + p * self.cell)
+                } else {
+                    0.
+                };
+                let width = k + (local - k) * influence;
+                let (sample, t) =
+                    self.data[i].combine(s, width, if op.c2 { influence } else { 0. });
+                self.data[i] = sample;
+                if let Some(seam) = self.seam.get_mut(i) {
+                    let old = (*seam as f32) * (1. - t);
+                    *seam = old.max(255. * 4. * t * (1. - t)).round() as u8;
+                }
             }
             ensure!(
                 inside == 0,
@@ -283,12 +366,13 @@ impl Grid {
         anyhow::bail!("ambiguous grid corners, reduce cell size")
     }
 
-    fn extract(mut self) -> Result<Mesh> {
+    fn extract(mut self, op: &Join) -> Result<Mesh> {
         self.resolve_ambiguities()?;
         let [nx, ny, nz] = self.dims;
         let strides = [1, nx, nx * ny];
         let mut ids = vec![u32::MAX; self.data.len()];
         let mut m = Mesh::default();
+        let mut weights = Vec::new();
         for z in 0..nz - 1 {
             for y in 0..ny - 1 {
                 for x in 0..nx - 1 {
@@ -304,6 +388,7 @@ impl Grid {
                     let mut color = Vec3::ZERO;
                     let mut mask = 0.;
                     let mut count = 0.;
+                    let mut weight = 0.;
                     for (axis, &stride) in strides.iter().enumerate() {
                         for corner in 0..8 {
                             if corner & (1 << axis) != 0 {
@@ -324,6 +409,11 @@ impl Grid {
                             pos += q;
                             color += a.color.lerp(b.color, t);
                             mask += a.mask + (b.mask - a.mask) * t;
+                            if !self.seam.is_empty() {
+                                let index = idx(corner);
+                                weight += self.seam[index] as f32 * (1. - t)
+                                    + self.seam[index + stride] as f32 * t;
+                            }
                             count += 1.;
                         }
                     }
@@ -332,6 +422,9 @@ impl Grid {
                     m.p.push(self.origin + (cell + pos / count) * self.cell);
                     m.colors.push((color / count).clamp(Vec3::ZERO, Vec3::ONE));
                     m.mask.push((mask / count).clamp(0., 1.));
+                    if op.fair > 0 {
+                        weights.push(weight / (255. * count));
+                    }
                     for axis in 0..3 {
                         if (self.data[i + strides[axis]].d < 0.) == negative {
                             continue;
@@ -354,6 +447,9 @@ impl Grid {
             }
         }
         relax(&mut m);
+        if op.fair > 0 {
+            op.fair_seam(&mut m, weights)?;
+        }
         m.check()?;
         closed(&m).context("ambiguous union, use a smaller cell size")?;
         connected(&m)?;
@@ -406,6 +502,50 @@ fn connected(mesh: &Mesh) -> Result<()> {
 }
 
 impl Join {
+    fn influence(&self, p: Vec3) -> f32 {
+        let (Some(c), Some(r)) = (self.center, self.radii) else {
+            return 1.;
+        };
+        let t = (2. - 2. * ((p - c) / r).length()).clamp(0., 1.);
+        (t * t * t * (10. + t * (6. * t - 15.))).clamp(0., 1.)
+    }
+    fn fair_seam(&self, m: &mut Mesh, mut weights: Vec<f32>) -> Result<()> {
+        let limit = self.max_shift.unwrap_or(self.cell);
+        let mut degree = vec![0_u32; m.p.len()];
+        for i in m.f.iter().flatten() {
+            degree[*i as usize] += 1;
+        }
+        for (i, w) in weights.iter_mut().enumerate() {
+            *w *= self.influence(m.p[i]) * (1. - m.mask[i]);
+        }
+        let laplacian = |points: &[Vec3], result: &mut [Vec3]| {
+            result.fill(Vec3::ZERO);
+            for &face in &m.f {
+                let [a, b, c] = face.map(|i| i as usize);
+                for (i, j) in [(a, b), (b, c), (c, a)] {
+                    result[i] += points[j] - points[i];
+                }
+            }
+            for (p, n) in result.iter_mut().zip(&degree) {
+                *p /= (*n).max(1) as f32;
+            }
+        };
+        let mut points = m.p.clone();
+        let mut curvature = vec![Vec3::ZERO; points.len()];
+        let mut change = curvature.clone();
+        for _ in 0..self.fair {
+            laplacian(&points, &mut curvature);
+            laplacian(&curvature, &mut change);
+            for (i, p) in points.iter_mut().enumerate() {
+                if weights[i] > 0. {
+                    let delta = (*p - m.p[i]) - 0.22 * weights[i] * change[i];
+                    *p = m.p[i] + delta.clamp_length_max(limit * weights[i]);
+                }
+            }
+        }
+        m.deform(points)?;
+        Ok(())
+    }
     pub fn run(&self, objects: &mut Objects) -> Result<()> {
         ensure!(
             self.objects.len() >= 2 && !self.name.is_empty(),
@@ -419,6 +559,33 @@ impl Join {
             !objects.contains_key(&self.name) || self.objects.contains(&self.name),
             "output name already exists"
         );
+        ensure!(
+            !(self.c2 || self.fair > 0) || self.blend > 0.,
+            "transition controls require a positive blend"
+        );
+        ensure!(self.fair <= 512, "fair must be in 0..=512");
+        if let Some(limit) = self.max_shift {
+            ensure!(
+                self.fair > 0 && limit.is_finite() && limit > 0.,
+                "max_shift requires fair and a positive finite distance"
+            );
+        }
+        if let Some(local) = self.local_blend {
+            ensure!(
+                local.is_finite() && local > 0. && (local / self.cell).is_finite(),
+                "local_blend must be a positive finite distance"
+            );
+        }
+        if self.center.is_some() || self.radii.is_some() || self.local_blend.is_some() {
+            ensure!(
+                (self.c2 || self.fair > 0 || self.local_blend.is_some())
+                    && self.center.is_some_and(Vec3::is_finite)
+                    && self
+                        .radii
+                        .is_some_and(|r| r.is_finite() && r.min_element() > 0.),
+                "transition region requires c2, fair or local_blend, a finite center and positive radii"
+            );
+        }
         let mut seen = BTreeSet::new();
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = -lo;
@@ -437,7 +604,13 @@ impl Join {
             hi = hi.max(b);
         }
         let k = self.blend / self.cell;
-        let pad = Vec3::new(3.173, 3.341, 3.571) + Vec3::splat(k);
+        let max_k = k.max(self.local_blend.unwrap_or(self.blend) / self.cell);
+        let mut pad = Vec3::new(3.173, 3.341, 3.571) + Vec3::splat(k);
+        if let Some((center, radii)) = self.center.zip(self.radii).filter(|_| max_k > k) {
+            let margin = ((center + radii - hi).max(lo - center + radii) / self.cell)
+                .min(Vec3::splat(max_k));
+            pad += (margin - Vec3::splat(k)).ceil().max(Vec3::ZERO);
+        }
         let origin = lo - pad * self.cell;
         let dims = ((hi - lo) / self.cell + pad * 2.)
             .ceil()
@@ -455,13 +628,18 @@ impl Join {
             cell: self.cell,
             origin,
             dims,
-            data: vec![Sample::empty(2. * k + 4.); count],
+            data: vec![Sample::empty(2. * max_k + 4.); count],
+            seam: if self.fair > 0 {
+                vec![0; count]
+            } else {
+                Vec::new()
+            },
         };
         for name in &self.objects {
-            grid.add(&objects[name], k)
+            grid.add(&objects[name], k, self)
                 .with_context(|| format!("sampling {name}"))?;
         }
-        let result = grid.extract()?;
+        let result = grid.extract(self)?;
         for name in &self.objects {
             objects.remove(name);
         }
@@ -496,6 +674,12 @@ mod tests {
             objects: vec!["a".into(), "b".into()],
             cell: 0.4,
             blend: 2.,
+            c2: false,
+            local_blend: None,
+            fair: 0,
+            max_shift: None,
+            center: None,
+            radii: None,
         }
     }
     #[test]
@@ -537,5 +721,108 @@ mod tests {
         solids.get_mut("a").unwrap().f.pop();
         assert!(op.run(&mut solids).is_err());
         assert!(solids.contains_key("a") && solids.contains_key("b"));
+    }
+    #[test]
+    fn smooth_minimum_matches_curvature_at_band_edges() {
+        let value = |d, c2| Sample::empty(0.).combine(Sample::empty(d), 1., c2).0.d;
+        let second = |x: f32, c2: f32| {
+            let h = 0.01;
+            (value(x + h, c2) - 2. * value(x, c2) + value(x - h, c2)) / (h * h)
+        };
+        assert!((value(0., 1.) + 1. / 6.).abs() < 1e-6);
+        for edge in [-1., 1.] {
+            assert!(second(edge, 1.).abs() < 0.01);
+            assert!(second(edge, 0.).abs() > 0.2);
+            assert_eq!(value(edge * 2., 1.), value(edge * 2., 0.));
+        }
+        assert!((second(-0.01, 1.) - second(0.01, 1.)).abs() < 0.002);
+    }
+
+    #[test]
+    fn local_fairing_reduces_curvature_error_and_respects_limits() {
+        let mut raw = pair(3.);
+        let mut refined = raw.clone();
+        let mut op = join();
+        op.c2 = true;
+        op.center = Some(Vec3::Y * 4.);
+        op.radii = Some(Vec3::splat(4.));
+        op.run(&mut raw).unwrap();
+        op.fair = 12;
+        op.max_shift = Some(0.03);
+        op.run(&mut refined).unwrap();
+        let before = &raw["body"];
+        let after = &refined["body"];
+        assert_eq!(before.colors, after.colors);
+        assert_eq!(before.mask, after.mask);
+        assert_eq!(before.f, after.f);
+        let mut moved = 0;
+        for (i, p) in before.p.iter().enumerate() {
+            let shift = p.distance(after.p[i]);
+            if p.y <= 0. || before.mask[i] == 1. {
+                assert_eq!(shift, 0.);
+            }
+            assert!(shift <= 0.03 * (1. - before.mask[i]) + 1e-6);
+            if shift > 1e-4 {
+                moved += 1;
+            }
+        }
+        assert!(moved > 20);
+        let roughness = |mesh: &Mesh| {
+            let mut curvature = vec![Vec3::ZERO; mesh.p.len()];
+            let mut count = vec![0f32; mesh.p.len()];
+            for &face in &mesh.f {
+                let [a, b, c] = face.map(|i| i as usize);
+                for (i, j) in [(a, b), (b, c), (c, a)] {
+                    curvature[i] += mesh.p[j] - mesh.p[i];
+                    count[i] += 1.;
+                }
+            }
+            curvature
+                .iter()
+                .zip(count)
+                .map(|(v, n)| v.length_squared() / n)
+                .sum::<f32>()
+        };
+        assert!(roughness(after) < roughness(before));
+        assert_eq!(probe::audit(&refined)["findings"], serde_json::json!({}));
+    }
+
+    #[test]
+    fn local_width_changes_one_side_of_a_seam() {
+        let mut base = pair(3.);
+        let mut local = base.clone();
+        let mut op = join();
+        op.run(&mut base).unwrap();
+        op.local_blend = Some(3.2);
+        op.center = Some(Vec3::Y * 4.4);
+        op.radii = Some(Vec3::splat(3.));
+        op.run(&mut local).unwrap();
+        let measure = |objects: &Objects, d| {
+            probe::project(objects, &[Vec3::ZERO], d).unwrap()[0]["offset_mm"]
+                .as_f64()
+                .unwrap()
+        };
+        assert!(measure(&local, Vec3::Y) - measure(&base, Vec3::Y) > 0.15);
+        assert!((measure(&local, -Vec3::Y) - measure(&base, -Vec3::Y)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn transition_options_are_opt_in_and_atomic() {
+        let legacy = serde_json::json!({"name":"body","objects":["a","b"],"cell":0.5,"blend":2.});
+        let mut op: Join = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&op).unwrap(), legacy);
+        let mut objects = pair(3.);
+        op.center = Some(Vec3::ZERO);
+        op.c2 = true;
+        assert!(op.run(&mut objects).is_err());
+        op.radii = Some(Vec3::ZERO);
+        assert!(op.run(&mut objects).is_err());
+        op.radii = Some(Vec3::ONE);
+        op.max_shift = Some(1.);
+        assert!(op.run(&mut objects).is_err());
+        op.fair = 1;
+        op.max_shift = Some(-1.);
+        assert!(op.run(&mut objects).is_err());
+        assert_eq!(objects.len(), 2);
     }
 }

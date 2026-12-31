@@ -1,7 +1,6 @@
 use crate::{
-    glb,
     mesh::parse_vec,
-    probe,
+    probe, scene,
     scene::{Edit, Objects, Project},
 };
 use anyhow::{Context, Result, ensure};
@@ -12,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Args, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[group(id = "ClearanceArgs")]
 pub struct Clearance {
     pub name: String,
     #[arg(long, value_delimiter = ',', required = true)]
@@ -52,6 +52,22 @@ pub struct Report {
     samples: usize,
     hits: usize,
     moved_vertices: usize,
+    closest_before: Sample,
+    closest_after: Option<Sample>,
+}
+
+#[derive(Serialize, Debug)]
+struct Sample {
+    object: String,
+    vertex: usize,
+    point_mm: Vec3,
+    against: String,
+    gap_mm: f32,
+}
+
+struct Contacts {
+    closest: Sample,
+    hits: Vec<(Vec3, f32)>,
 }
 
 struct Binding<'a> {
@@ -62,14 +78,10 @@ struct Binding<'a> {
 }
 
 fn select(parts: &Objects, patterns: &[String]) -> Result<BTreeSet<String>> {
-    ensure!(!patterns.is_empty(), "empty object selection");
-    let mut names = BTreeSet::new();
-    for pattern in patterns {
-        let mut found = parts.keys().filter(|s| glb::matches(s, pattern)).peekable();
-        ensure!(found.peek().is_some(), "no objects match {pattern}");
-        names.extend(found.cloned());
-    }
-    Ok(names)
+    Ok(scene::selection(parts, patterns)?
+        .into_iter()
+        .map(str::to_owned)
+        .collect())
 }
 
 impl Clearance {
@@ -170,7 +182,7 @@ impl Field {
 }
 
 impl Binding<'_> {
-    fn contact(&self, parts: &Objects) -> Result<Vec<(Vec3, f32)>> {
+    fn contact(&self, parts: &Objects) -> Result<Contacts> {
         let points: Vec<_> = self
             .samples
             .iter()
@@ -182,20 +194,37 @@ impl Binding<'_> {
         ensure!(!points.is_empty(), "no selected source vertices in bounds");
         let targets = self.targets.iter().map(|name| (name, &parts[name]));
         let hits = probe::hits(targets, &points, self.spec.along)?;
-        let contacts: Vec<_> = points
+        let mut samples = self
+            .samples
+            .iter()
+            .flat_map(|(name, indices)| indices.iter().map(move |&vertex| (name, vertex)));
+        let (index, (offset, against)) = hits
+            .iter()
+            .enumerate()
+            .filter_map(|(i, h)| h.map(|v| (i, v)))
+            .max_by(|a, b| a.1.0.total_cmp(&b.1.0))
+            .context("no projected overlap with target")?;
+        let (name, vertex) = samples.nth(index).context("invalid contact index")?;
+        let closest = Sample {
+            object: name.clone(),
+            vertex,
+            point_mm: points[index],
+            against: against.clone(),
+            gap_mm: -offset,
+        };
+        let hits = points
             .into_iter()
             .zip(hits)
-            .filter_map(|(p, hit)| hit.map(|(offset, _)| (p, -offset)))
+            .filter_map(|(p, h)| h.map(|(o, _)| (p, -o)))
             .collect();
-        ensure!(!contacts.is_empty(), "no projected overlap with target");
-        Ok(contacts)
+        Ok(Contacts { closest, hits })
     }
     fn apply(&self, parts: &mut Objects) -> Result<Report> {
         let c = self.spec;
         let n = c.along.normalize();
         let axis = n.any_orthonormal_vector();
         let contacts = self.contact(parts)?;
-        let before = minimum(&contacts);
+        let before = contacts.closest.gap_mm;
         let rigid = c.gap - before;
         let mut field = Field {
             axis,
@@ -204,7 +233,7 @@ impl Binding<'_> {
             nodes: HashMap::new(),
         };
         if c.radius > 0. {
-            for &(p, d) in &contacts {
+            for &(p, d) in &contacts.hits {
                 if d < c.gap {
                     field.raise(p, c.gap - d)?;
                 }
@@ -215,7 +244,9 @@ impl Binding<'_> {
             before_mm: before,
             after_mm: before,
             max_move_mm: 0.,
-            hits: contacts.len(),
+            hits: contacts.hits.len(),
+            closest_before: contacts.closest,
+            closest_after: None,
             samples: self.samples.iter().map(|(_, v)| v.len()).sum(),
             moved_vertices: 0,
         };
@@ -225,7 +256,8 @@ impl Binding<'_> {
         }
         ensure!(
             c.limit.is_none_or(|limit| rigid.abs() <= limit),
-            "required correction {rigid} mm exceeds limit"
+            "required correction {rigid} mm exceeds limit at {:?}",
+            report.closest_before
         );
         for name in &self.moving {
             let mesh = parts.get_mut(name).unwrap();
@@ -252,10 +284,6 @@ impl Binding<'_> {
         }
         Ok(report)
     }
-}
-
-fn minimum(hits: &[(Vec3, f32)]) -> f32 {
-    hits.iter().map(|v| v.1).fold(f32::INFINITY, f32::min)
 }
 
 pub fn evaluate(project: &Project, parts: &mut Objects) -> Result<BTreeMap<String, Report>> {
@@ -311,13 +339,15 @@ pub fn evaluate(project: &Project, parts: &mut Objects) -> Result<BTreeMap<Strin
             .contact(parts)
             .with_context(|| format!("checking clearance {}", c.name))?;
         let report = results.get_mut(&c.name).unwrap();
-        report.after_mm = minimum(&hits);
+        report.after_mm = hits.closest.gap_mm;
+        report.closest_after = Some(hits.closest);
         let diff = report.after_mm - c.gap;
         ensure!(
             diff >= -0.001 && (!c.fit || diff <= 0.001),
-            "clearance {} conflicts with another rule, final gap {} mm",
+            "clearance {} conflicts with another rule, final gap {} mm at {:?}",
             c.name,
-            report.after_mm
+            report.after_mm,
+            report.closest_after
         );
     }
     Ok(results)

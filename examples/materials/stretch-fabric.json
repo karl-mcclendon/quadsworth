@@ -1,0 +1,19 @@
+{
+  "tile_mm": [16, 16],
+  "size": 512,
+  "seed": 691,
+  "finish": {
+    "roughness": 0.67,
+    "metallic": 0,
+    "sheen": 0.19,
+    "sheen_roughness": 0.58,
+    "anisotropy": 0.16,
+    "specular": 0.57
+  },
+  "layers": [
+    {"pattern": "plain", "period_mm": 0.25, "width_mm": 0.226, "irregularity": 0.048, "height_mm": 0.009, "color": 0.091, "roughness": -0.032},
+    {"pattern": "grain", "period_mm": 0.5, "rotation_deg": 90, "irregularity": 0.26, "height_mm": 0.0015, "color": 0.023, "roughness": 0.016},
+    {"pattern": "noise", "period_mm": 1.6, "color": 0.012, "roughness": 0.019}
+  ],
+  "wear": {"seam_fading": 0.032, "edge_abrasion": 0.022, "dirt": 0.009, "range_mm": 1.5}
+}

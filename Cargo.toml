@@ -6,7 +6,7 @@ description = "A 3D modeling CLI for agents and artists with replayable mesh edi
 license = "Apache-2.0"
 homepage = "https://quadsworth.mcclendo.net/"
 repository = "https://github.com/karl-mcclendon/quadsworth"
-include = ["/src/**", "/tests/**", "/build.rs", "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md"]
+include = ["/src/**", "/tests/**", "/examples/canopy.json", "/examples/materials/*.json", "/examples/lighting/*.json", "/examples/review.json", "/build.rs", "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md"]
 
 [dependencies]
 anyhow = "1"
@@ -20,6 +20,9 @@ serde_json = "1"
 wgpu = { version = "31", default-features = false, features = ["std", "metal", "vulkan", "dx12", "wgsl"] }
 gltf = { version = "1.4", default-features = false, features = ["utils","names"] }
 blake3 = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [build-dependencies]
 blake3 = "1"

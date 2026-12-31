@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "lighting": "lighting/studio.json",
+  "size": 512,
+  "shadow_size": 2048,
+  "checks": [
+    {"name": "overview", "view": "three"},
+    {"name": "profile", "view": "profile", "lighting": "lighting/overcast.json"}
+  ],
+  "rules": [
+    {"metric": "coverage.surface_px", "min": 1},
+    {"metric": "motion.compensated_rms", "max_increase": 0.003}
+  ]
+}

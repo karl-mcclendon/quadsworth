@@ -57,6 +57,8 @@ impl View {
 
 #[derive(Default, Serialize)]
 pub struct Deformation {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub simulations: Vec<serde_json::Value>,
     pub changed_vertices: usize,
     pub max_move_mm: f32,
     pub max_error_mm: f64,

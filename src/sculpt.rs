@@ -25,6 +25,7 @@ pub enum Brush {
 
 #[derive(Serialize, Deserialize, Args, Debug, Clone)]
 #[serde(deny_unknown_fields)]
+#[group(id = "StrokeArgs")]
 pub struct Stroke {
     #[arg(value_enum)]
     pub brush: Brush,
