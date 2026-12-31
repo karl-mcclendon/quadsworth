@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>Quadsworth · Model in 3D with your AI agent</title>
+  <meta name="description" content="Build and edit 3D meshes from the command line. Explore a rocket built with Quadsworth, replay its construction and download the editable recipe.">
+  <meta property="og:title" content="Quadsworth · Model in 3D with your AI agent">
+  <meta property="og:description" content="Inspect a 24-part rocket and replay its construction. A free, open-source 3D modeling CLI from Unremarkable Games.">
+  <meta property="og:image" content="https://www.unremarkablegames.com/quadsworth/rocket.png">
+  <meta property="og:image:alt" content="A cream rocket with red fins and a brass porthole.">
+  <meta property="og:url" content="https://www.unremarkablegames.com/quadsworth/">
+  <link rel="canonical" href="https://www.unremarkablegames.com/quadsworth/">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css">
+  <script src="viewer.js" defer></script>
+</head>
+<body>
+  <header class="wrap">
+    <a class="brand" href="./"><img src="icon.svg" width="42" height="42" alt="">Quadsworth</a>
+    <nav aria-label="Main">
+      <a href="#model">Explore the model</a>
+      <a href="#start">Get started</a>
+      <a href="https://github.com/unremarkablegames/quadsworth">GitHub <span aria-hidden="true">↗</span></a>
+      <a class="tip" href="https://github.com/sponsors/karl-mcclendon?frequency=one-time&amp;amount=20">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M12 20.5 3.7 12a5.5 5.5 0 0 1 7.9-7.6l.4.5.4-.5a5.5 5.5 0 0 1 7.9 7.6Z"/></svg>Leave a tip
+      </a>
+    </nav>
+  </header>
+  <main>
+    <section class="intro">
+      <p class="label">Free, open-source 3D modeling CLI</p>
+      <h1>Model in 3D with <em>your AI agent.</em></h1>
+      <p class="lead">Build a mesh from curves and measurements. Ask your agent to reshape a part, inspect the result, and replay every edit.</p>
+      <div class="actions">
+        <a class="primary" href="#start"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="m4 6 6 6-6 6m9 0h7"/></svg>Get started</a>
+        <a class="secondary" href="https://github.com/unremarkablegames/quadsworth/archive/refs/heads/main.zip"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>Download source</a>
+      </div>
+    </section>
+    <figure class="wrap studio" id="model">
+      <figcaption>
+        <div class="name">
+          <svg viewBox="0 0 24 24" width="25" height="25" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7Zm0 10L3 7m9 5 9-5m-9 5v10"/></svg>
+          <h2>Pocket rocket</h2>
+        </div>
+        <span id="stats" aria-live="polite">24 parts · 47,432 triangles</span>
+        <a href="rocket.glb" download><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>Download GLB</a>
+      </figcaption>
+      <div class="workspace">
+        <div class="viewport">
+          <img id="poster" src="rocket.png" width="1024" height="1024" alt="A Quadsworth render of the completed rocket with three red fins and a brass porthole.">
+          <canvas id="scene" hidden tabindex="0" aria-label="3D rocket. Drag or use arrow keys to rotate. Press Home to reset."></canvas>
+          <div class="modes" role="group" aria-label="Display mode" hidden>
+            <button type="button" aria-pressed="true">Shaded</button>
+            <button type="button" aria-pressed="false">Clay</button>
+            <button type="button" aria-pressed="false">Wireframe</button>
+          </div>
+          <button type="button" id="reset" title="Reset view" aria-label="Reset view" hidden><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v6h6M4.3 10a8 8 0 1 1 .6 6"/></svg></button>
+          <span id="hint" hidden><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 7C.5 9 0 14 8 15.5M12 6c13 .2 13 10 0 10m3-3-3 3 3 3"/></svg>Drag to rotate</span>
+        </div>
+        <div class="history">
+          <div class="history-title"><h3>Build sequence</h3>
+            <button type="button" id="play" hidden><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4 2v12l10-6Z"/></svg><span>Replay</span></button>
+          </div>
+          <ol>
+            <li><button disabled><strong>Shape the hull</strong><small>Loft the body and nose cone.</small></button></li>
+            <li><button disabled><strong>Add the engine</strong><small>Fit the bands and exhaust.</small></button></li>
+            <li><button disabled><strong>Space the fins</strong><small>Place three fins 120° apart.</small></button></li>
+            <li><button disabled aria-current="step"><strong>Finish the porthole</strong><small>Set the glass, rim and rivets.</small></button></li>
+          </ol>
+          <a href="rocket.json" download>Download the recipe <span aria-hidden="true">↓</span></a>
+        </div>
+      </div>
+    </figure>
+    <section id="start" class="wrap">
+      <div>
+        <p class="label">Get started</p>
+        <h2>Make it your own</h2>
+        <p>The rocket starts as a list of curves in a JSON file. Try changing one dimension and compare the two models.</p>
+        <a href="https://github.com/unremarkablegames/quadsworth#first-model">Read the CLI guide <span aria-hidden="true">↗</span></a>
+      </div>
+      <ol>
+        <li><h3>Build Quadsworth</h3><p>Install <a href="https://rustup.rs/">Rust</a> and <a href="https://github.com/unremarkablegames/quadsworth/archive/refs/heads/main.zip">unzip the source</a>. From the project folder, run the build and add the CLI to your current shell on macOS or Linux.</p>
+          <div class="snippet"><button type="button" hidden>Copy</button><pre><code>cargo build --release --locked
+export PATH="$PWD/target/release:$PATH"</code></pre></div>
+        </li>
+        <li><h3>Build the rocket</h3><p>The recipe is included in the source. Compose a project, then render a three-quarter view on a GPU.</p>
+          <div class="snippet"><button type="button" hidden>Copy</button><pre><code>quadsworth compose rocket.qw examples/rocket.json
+quadsworth render rocket.qw rocket.png --view three</code></pre></div>
+        </li>
+        <li><h3>Ask your agent for a variation</h3><p>Open the project folder with your coding agent and try this request.</p>
+          <blockquote>“Fork rocket.qw. Make the fins 20% wider, keep the hull unchanged, and show me both versions from the front.”</blockquote>
+        </li>
+      </ol>
+    </section>
+    <section class="fund">
+      <h2>Support Quadsworth</h2>
+      <p>Every feature is free. You can support development with a one-time tip on GitHub. We suggest $20, but you can choose any amount.</p>
+      <a class="primary" href="https://github.com/sponsors/karl-mcclendon?frequency=one-time&amp;amount=20">Leave a one-time tip <span aria-hidden="true">↗</span></a>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a href="https://www.unremarkablegames.com/">Unremarkable Games</a>
+    <a href="https://github.com/unremarkablegames/quadsworth/issues">Give feedback</a>
+    <a href="https://github.com/unremarkablegames/quadsworth/blob/main/CONTRIBUTING.md">Contributing</a>
+    <a href="https://github.com/unremarkablegames/quadsworth/blob/main/SECURITY.md">Security</a>
+    <a href="https://github.com/unremarkablegames/quadsworth/blob/main/LICENSING.md">Licenses &amp; credits</a>
+  </footer>
+</body>
+</html>

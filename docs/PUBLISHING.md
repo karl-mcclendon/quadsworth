@@ -21,3 +21,25 @@
   sponsorship link and [private reporting](../SECURITY.md).
 - Verify secret scanning, push protection and immutable releases. Confirm
   the Rust workflow succeeds on the pushed commit.
+
+## Website
+
+[GitHub Pages](https://www.unremarkablegames.com/quadsworth/) deploys
+`website/` from `main` through the [Pages workflow](../.github/workflows/pages.yml).
+Keep the Pages environment limited to `main` and HTTPS enforced. The project
+inherits the organization's domain. Keep asset links relative.
+
+Preview with `python3 -m http.server 8000 --bind 127.0.0.1 --directory website`.
+Verify the four build stages, rotation, display modes, downloads and the
+static preview with JavaScript disabled. The viewer reads Quadsworth's
+per-part GLB export and follows the order of the example recipe.
+If parts change, check stage boundaries in `website/viewer.js` and totals
+in `website/index.html`. Refresh the assets from the repository root
+after building the release CLI and adding it to PATH.
+
+```sh
+work=$(mktemp -d)
+quadsworth compose "$work/rocket.qw" examples/rocket.json
+quadsworth export "$work/rocket.qw" website/rocket.glb
+cp examples/rocket.json examples/rocket.png website/
+```

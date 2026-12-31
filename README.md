@@ -5,6 +5,7 @@ from curves, fit surfaces to measurements and keep parts separated as
 you edit. Every project records a replayable history. Commands return
 JSON, so an agent can measure the result before making another edit.
 
+[Explore the rocket in 3D](https://www.unremarkablegames.com/quadsworth/) ·
 [Build](#build) · [Try the rocket](#first-model) ·
 [Contributing](CONTRIBUTING.md) · [Apache-2.0](LICENSE)
 

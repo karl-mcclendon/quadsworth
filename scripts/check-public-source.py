@@ -21,6 +21,9 @@ Makefile README.md SECURITY.md build.rs dev docs/PUBLISHING.md
 examples/materials.json examples/profile.json examples/profile.png
 examples/rocket.json examples/rocket.mjs examples/rocket.png
 scripts/check-public-source.py tools/recipe.mjs
+.github/workflows/pages.yml website/LICENSE website/icon.svg website/mesh.svg
+website/index.html website/site.css website/viewer.js website/rocket.json
+website/rocket.glb website/rocket.png
 """.split())
 suspect = re.compile(
     rb"/(?:Users|home|Volumes|private/var/folders)/[a-z0-9_.-]|[a-z]:\\Users\\"
