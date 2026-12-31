@@ -1,11 +1,11 @@
 # Quadsworth
 
-Quadsworth is a 3D modeling CLI for artists and AI agents. Build meshes
-from curves, fit surfaces to measurements and keep parts separated as
-you edit. Every project records a replayable history. Commands return
-JSON, so an agent can measure the result before making another edit.
+Quadsworth is a local 3D modeling tool built for AI agents. Describe a model
+or share a reference image. Your agent builds the mesh, checks its dimensions
+and opens the viewer for feedback. Mark a region to request a change.
+Each project records a replayable history of edits.
 
-[Explore the rocket in 3D](https://quadsworth.mcclendo.net/) ·
+[Explore Brick Vance in 3D](https://quadsworth.mcclendo.net/) ·
 [Build](#build) · [Try the rocket](#first-model) ·
 [Contributing](CONTRIBUTING.md) · [Apache-2.0](LICENSE)
 
@@ -42,6 +42,83 @@ Only the final command needs a GPU. The [recipe](examples/rocket.json)
 is ready to use. To change the proportions or colors in the
 [generator](examples/rocket.mjs), edit it and run
 `node examples/rocket.mjs`. Compose a new project to compare the results.
+
+## Local 3D viewer
+
+Open a project or a self-contained triangle GLB. The viewer binds to
+loopback and prints the session URL, port and process ID as JSON.
+All browser assets ship in the executable. Use `--no-open` for a manual
+browser launch. The server runs until Ctrl+C or `quadsworth view stop`.
+
+```sh
+quadsworth view rocket.qw --layout examples/materials.json
+quadsworth view rocket.glb --no-open
+quadsworth view trial.qw --compare rocket.qw
+```
+
+Each invocation starts a separate session. Use `--port N` on control
+commands to choose between sessions. Keep one browser tab per session.
+Use `--only 'shell*,trim'` to restrict the project parts. Comparison
+shares the camera, visibility settings and material layout.
+
+Drag to orbit, Shift-drag to pan, scroll to zoom and double-click to
+focus. Home frames the model. O opens the object tree. Click a surface
+to inspect or isolate its source object. M measures the straight-line
+distance between two picks. Press R for **Mark Region** and drag outward
+from a point on a project surface. Release to save it. Esc returns to
+orbit. Open **Scene → Regions** to revisit or remove saved regions.
+Bookmarks use a per-project local temporary cache.
+Use `--no-cache` to disable their persistence.
+
+The viewer starts with an 8192 × 8192 shadow map for the key light.
+It watches the input models, source geometry and layout
+dependencies. It keeps the last successful scene during rebuilds and
+reuses unchanged material batches. Wait for `view status` to report
+`ready: true` before capturing a revision. The viewer checks that the
+GPU completed a frame for the latest revision. The Three.js viewer requires a
+WebGPU-enabled browser. Use the native renderer for reproducible appearance
+checks. Browser shading and shadows differ from native renders.
+
+From another terminal, inspect or change the live view. Output files
+must be new. The browser and control commands leave the model unchanged.
+
+```sh
+quadsworth view status
+quadsworth view set '{"view":"three","mode":"clay","projection":"ortho"}'
+quadsworth view selection
+quadsworth view regions
+quadsworth view region surface.json
+quadsworth view camera studio.json
+quadsworth view capture inspection.png
+```
+
+`regions` lists all saved regions and their cameras in the order shown
+in Scene. Pass a new filename to export the list as JSON.
+`region` exports the current surface selection with its topology,
+triangle, barycentric coordinates and radius. A changed topology
+invalidates the anchor. `camera` exports the orthographic framing as
+the named view `inspection` in a studio lighting recipe. Use `capture`
+for the actual viewport image, including perspective, on transparency.
+
+`view set` accepts a JSON object. Use `view` for front, back, left,
+right, top, bottom, three or fit. Use `mode` for studio, clay, albedo,
+normals or wire. Use `projection` for ortho or perspective. Set
+`camera` with `center_mm`, `direction` and `span_mm`. Pass an object name
+as `select` or `isolate`, a saved region as `region`, or an array of
+names as `hide`. An empty array restores visibility. Other controls
+include `exposure`, `rotation` in degrees, `shadows` (0, 2048, 4096,
+8192) and `compare` (0 or 1).
+
+### Rebuilding the embedded browser dependency
+
+Only maintainers changing the browser dependency need Node.js.
+
+```sh
+mkdir -p .local/viewer-build
+cd .local/viewer-build
+npm install --no-audit --no-fund --no-save --cache ./cache esbuild@0.25.12 three@0.180.0
+node ../../scripts/bundle-viewer.mjs
+```
 
 ## Measure against references
 
@@ -215,8 +292,8 @@ quadsworth redo variant.qw
 ```
 
 Use `quadsworth new work.qw --from part.glb` to link an existing asset.
-A project stores a primitive or source path, optional camera and vertex
-marks, an edit log and its cursor. Forks have independent histories and
+A project stores its source, edit log and cursor. Camera changes and vertex
+marks are edits in that log. Forks have independent histories and
 share the original GLB. Keep that asset unchanged. Paths within a project
 directory are relative. Forking outside it may store an absolute path.
 
@@ -309,6 +386,196 @@ path with capped elliptical sections.
   objects fail the export. Rules have `name`, `include`, `roughness` and
   optional `metallic` and `double_sided`. See the
   [material layout](examples/materials.json).
+
+## Build and validate assemblies
+
+- [Shells](docs/shell.md) weld surface patches, drape them against
+  obstacles and add thickness at exposed boundaries. Use a closed row
+  for a continuous sleeve with two open ends.
+- [Routes](docs/route.md) follow one or more named supports. A closed
+  route joins the first and last sections without filling the opening.
+- [Assemblies](docs/assembly.md) place local prototypes along a route
+  by count or spacing using its orientation and distance.
+- [Contact checks](docs/relations.md) express separation, required touch,
+  compression or bounded overlap. Run `quadsworth contacts shape.qw
+  --suite contacts.json --fail-on-violation` for a report and exit code 2
+  on failure. A `relations` edit rejects subsequent changes that violate it.
+
+Quadsworth replays base edits, including shell simulations, then applies
+clearances. Routes and assemblies resolve in dependency order on those
+surfaces each time, including after checkpoint restores. A route can
+depend on another route or an instance. Missing supports, duplicate
+output names and cycles reject the edit. Inspect `dependencies` in
+`quadsworth inspect shape.qw` to see the order and output names.
+Edit the route, prototype or support to change generated geometry.
+Ordinary edits cannot target the derived outputs. Changing an obstacle
+after a shell simulation requires replaying the shell after that change.
+
+## Surface layers and coverage
+
+Use `conform` for a solid layer on an existing surface. Use `distribute`
+for repeated, oriented shapes on that layer. Both are recipe edits.
+Save the following array as `plate.json` and run
+`quadsworth new panel.qw --segments 64` followed by
+`quadsworth apply panel.qw plate.json --grouped`.
+
+```json
+[
+  {"conform":{
+    "name":"plate","surface":"base","along":[0,0,-1],
+    "rows":[[[-12,-10,60],[12,-10,60]],[[-12,10,60],[12,10,60]]],
+    "steps":16,"around":16,"offset_mm":2,"thickness_mm":1.5,
+    "taper_mm":5,"edge_offset_mm":1,"color":[0.2,0.1,0.1]
+  }},
+  {"distribute":{
+    "name":"fin","surface":"plate","count":5,"steps":3,"segments":16,
+    "paths":[
+      [[-6,-7,55,0.25,1,0.5],[-6,7,55,0.25,1,0.5]],
+      [[6,-7,55,0.25,1,0.5],[6,7,55,0.25,1,0.5]]
+    ],
+    "exclude":[{"center_mm":[0,-7,51.5],"radius_mm":1}],
+    "colors":[[0.4,0.2,0.3]]
+  }}
+]
+```
+
+- `conform` interpolates the grid, then snaps each point to the nearest
+  surface. Specify `along` for parallel rays from the grid, or
+  `origin_mm` for radial rays through the grid. Rays use the first
+  positive intersection. Misses reject the edit. `closed` wraps each
+  row. `cap_start` closes the first ring of a wrapped grid.
+- The outer face follows the interpolated surface normal at
+  `offset_mm`. The back stays at `offset_mm - thickness_mm`. A positive
+  `taper_mm` blends the outer offset toward `edge_offset_mm` along the
+  grid edges. Default edge thickness is 5% when tapering. Check tight
+  bends for self-intersections before export.
+- `distribute` interpolates between matching paths. Each control is
+  `[x,y,z,offset,half_width,half_depth]` in millimeters. The projected
+  control positions set direction. The optional `density` array gives a
+  positive relative weight per interval between paths. Colors cycle by
+  candidate index. Spherical exclusions suppress roots while preserving
+  remaining indices. Overlap is allowed. Replaying either edit samples
+  the support as it exists at that step in history.
+
+Use `coverage` to require one selection to conceal another. Save checks
+alongside the project. For the panel above, capture a region on the base
+and generate a five-view check.
+
+```sh
+quadsworth region panel.qw spot.json --object base --at 0,0,50 --radius 4
+jq '{checks:[{name:"seal",region:.,under:["base"],cover:["plate"],
+  direction:[0,0,1],up:[0,1,0],spacing_mm:1,tilt_deg:15,min_gap_mm:1}]}' \
+  spot.json > checks.json
+quadsworth coverage panel.qw --suite checks.json --fail-on-regression > initial.json
+quadsworth coverage panel.qw --suite checks.json --baseline initial.json --fail-on-regression
+```
+
+For a viewer mark, use `quadsworth view regions` and copy an entry's
+`region`, `camera.direction` and `camera.up` into the check. The region
+tracks its mesh anchor and rejects changed topology. For a fixed region
+use `center_mm` and `radius_mm`. Set `rect_mm` to
+`[left,bottom,right,top]` in the image plane relative to the center
+to sample a rectangle instead of the disk.
+
+A positive `tilt_deg` adds four orthographic directions around the same
+world-space samples. Each ray checks the frontmost point of each
+selection independently. Missing source samples always fail.
+Missing covers, covers behind the source and insufficient depth
+separation count as violations. Use `keep_visible:true` to protect an
+exposed region. The default allowance is zero violations per view.
+A baseline additionally rejects any newly failing sample even within
+`max_violations`. Changed check settings invalidate baseline comparisons.
+`--fail-on-regression` prints the report and exits 2 on failure.
+
+## Guide-based grooming
+
+Author a groom as named regions of root-to-tip guides. This example grows a
+tassel on a sphere. Save it as `fringe.json`.
+
+```json
+{
+  "name": "trim",
+  "seed": 31,
+  "detail": "studio",
+  "regions": [{
+    "name": "edge",
+    "surface": "base",
+    "color": [0.2, 0.5, 0.6],
+    "guides": [{
+      "name": "outer",
+      "path": [[11, 0, 0, 1, 0.4], [17, 0, 0, 1.8, 0.6], [24, 0, 0, 0.2, 0.1]],
+      "outward": [0, 0, 1],
+      "twist_deg": 15,
+      "children": 2,
+      "fibers": 12,
+      "flyaway_mm": 0.9
+    }]
+  }],
+  "simulation": {"steps": 24, "stiffness": 0.008}
+}
+```
+
+```sh
+quadsworth new trim.qw --radius 10 --segments 32
+quadsworth groom trim.qw fringe.json --positions
+jq '[{groom: .}]' fringe.json > trim.json
+quadsworth apply trim.qw trim.json --grouped
+quadsworth audit trim.qw --only 'trim_*'
+quadsworth export trim.qw trim.glb --groom-detail game
+```
+
+- `groom` previews the bare spec without changing the project. It reports
+  counts, root snap, guide displacement, segment length error and obstacle
+  contact. Add `--positions` for settled controls or `--detail` for a cost
+  estimate at another resolution. Use `-` to read JSON from stdin.
+- Path entries are `[x, y, z, half_width, half_depth]` in millimeters.
+  Both half dimensions must be positive. Place roots on either side of a
+  part and set the next point to choose growth direction. A region's
+  optional `surface` projects the first control onto the nearest triangle.
+  `outward` defines depth and parallel transports down the path.
+  Supply `normals` for explicit depth directions at every control.
+- Each guide accepts a linear RGB `color` override, `ridges` (5),
+  `children` (2), `fibers` (8), `clumping` (0.75, 1 draws tips together),
+  `frizz_mm` (0.8), `flyaway_mm` (0) and `fiber_radius_mm` (0.145).
+  Variation depends on the seed, region, guide and element names.
+- Add `simulation` to settle the whole bundle before generating geometry.
+  Roots stay fixed. Each guide resists bending away from its initial
+  curvature and growth direction. Segment lengths are constrained.
+  The same settled controls drive all three detail levels.
+- `stiffness` sets the bending length in meters (0 to 1, default 0.1).
+  At standard gravity, a longer bending length resists more weight.
+  Double it for eight times the flexural rigidity at the same linear
+  density. Set `stiffness` on an individual guide to override the bundle.
+  Use `pins` on a guide to hold additional zero-based controls at their
+  authored positions, for example `"pins": [2, 4]`. Each pin must be
+  unique and after the root. A taut straight span between pins stays
+  straight. Controls past the last pin can still bend.
+- Default acceleration is [0, -9810, 0] in mm/s². `steps` limits the
+  relaxation to 100 iterations by default (1 to 600). `damping` (0.35)
+  dissipates velocity and `friction` (0.25) resists sliding at contacts.
+  The solver stops early after four steps below 0.005 mm movement.
+- Supply existing meshes in `obstacles` as for physical settling. Build
+  them before the groom. Contact with meshes samples each free control
+  and segment midpoint. Separate guides interact along tapered segments.
+  `radius_scale` (1) multiplies half-depth for contact, tapering to zero
+  at the root. Damping, friction and radius scale accept 0 to 1.
+- Inspect `tip_delta_mm`, `max_length_error_mm`, and each guide's
+  `settling` report. Check convergence, remaining overlap with other
+  guides and midpoint penetration alongside `contact` at the controls.
+  Verify the finished surfaces with `crossings`. Wide edges and fine
+  fibers can extend beyond the solver radii. The result is static.
+- `game` builds coarse masses, `stylized` adds secondary locks, and
+  `studio` adds individual fibers. Export overrides rebuild all active
+  grooms in memory. Use prefix selections like `trim_edge_*` to include
+  generated `trim_edge_outer`, `_s1` and `_f1` variants at available levels.
+  Later edits referencing omitted objects will fail.
+- Use flow mapping with the V axis along growth. Set the surface recipe's
+  `finish.fiber` to `{"secondary":0.72,"backlight":0.35,"shift_deg":6}`
+  for two shifted highlights and a tinted rim in the native renderer and
+  local viewer. Strengths are in 0..1, shift is in -45..45 degrees and
+  metallic must be zero. GLB stores these controls in material extras.
+  Set anisotropy, roughness, sheen and specular for external viewers that
+  use the standard glTF material extensions.
 
 ## Procedural surfaces
 
@@ -448,10 +715,11 @@ order. Reordered or remeshed surfaces can use other mappings.
 closed path and joins tangent frames across the cut. It requires rotation
 in quarter turns. Inspect the density and stretch on tapered sections.
 
-For `panel` mapping, `"density_limit": 1.9` requests local UV correction
-where linear texel density exceeds that factor in either direction.
-Movement is capped at 0.5 mm. Sewn seams and chart breaks are fixed.
-Set `"relax_boundary": true` to allow adjustments on unsewn edges.
+Panel mapping corrects local UV stretch when linear texel density differs
+by a factor above `density_limit` in either direction. The default of 1.98
+leaves a 1% margin below the standard material audit limit. Movement is
+capped at 0.5 mm. Sewn seams and chart breaks are fixed. Set
+`"relax_boundary": false` to lock unsewn edges as well.
 Check `relaxation.outliers_after` for unresolved constraints. Corrections
 affect texture coordinates only. The physical pattern stays unchanged.
 
@@ -499,18 +767,17 @@ in ordinary exports. The stricter audit flags them for review. With
 
 ## Inspect materials and lighting
 
-Use `render --pbr` to light the original project on the GPU. Supply the
+Both `render` and `--preview` use physically based GPU lighting and shadow
+maps. Supply the
 same `--layout` as export to reuse its UVs, tangents, wear and baked
 textures. Without a layout, the renderer uses vertex colors and a matte
-finish. The fast `--preview` path and plain `render` keep the original
-single-light controls. Supplying a layout, lighting recipe, channel,
-size or shadow option selects PBR automatically.
+finish. The preview uses the standard three-view sheet.
 
 Using the sample project and layout above, render a sheet and inspect
 one camera at a time.
 
 ```sh
-quadsworth render sample.qw studio.png --pbr --layout sample.json \
+quadsworth render sample.qw studio.png --layout sample.json \
   --lighting examples/lighting/studio.json --shadow-size 4096
 quadsworth diagnose sample.qw --appearance --view three \
   --layout sample.json --shadow-size 4096 --probe 512,512 \
@@ -542,7 +809,8 @@ A minimal custom recipe with a named orthographic view looks like this.
   accept `shadows` and filter `softness` from 0 to 3. `sky` and `ground`
   provide hemisphere lighting. Set `background` and `exposure` separately.
 - Set `shadow_size` or `--shadow-size` to a power of two from 256 to 8192.
-  Default studio depth maps are 2048 per side. Each shadowed light uses
+  Final renders and appearance diagnostics default to 8192 per side.
+  Preview sheets use 2048. Each shadowed light uses
   64 MiB at 4096 or 256 MiB at 8192. `bias` and `normal_bias` scale with
   the shadow texel footprint. `--shadow-mode` accepts `corrected` (default),
   `raw` (flat depth test) or `off`.
@@ -598,12 +866,39 @@ quadsworth review sample.qw --suite examples/review.json \
 Read `passed`, `violations` and `unusable` first. The report ranks
 `regressions` and `improvements` by relative magnitude and gives signed
 `deltas` in the original units. Locations include a suggested view when
-a surface normal is available. Only failed rules and unusable measurements
-fail the review. With `--fail-on-regression`, failure writes the report
+a surface normal is available. Unusable samples and breached limits fail
+the review, as do inverted solids, degenerate faces, nonmanifold edges
+and inconsistent winding. Open surface boundaries are reported separately.
+
+Against a baseline, each view allows up to 15% loss of visible pixels and
+a 0.005 increase in compensated RMS. The increase allowed for saturated
+pixels is the greater of 4 pixels and 0.2% of prior visible area. For
+ridges with shadow risk it is the greater of 8 pixels and 1% of prior
+visible area. Set the corresponding relative rule to override a limit.
+
+Supply an inline `contacts` suite and an `openings` array to enforce fit
+and hollow passages in the same report. Each opening describes an
+infinite cylinder on one mesh. The axis must clear every triangle by
+the stated radius. A connected cycle of mesh edges must wind around
+the axis. This also handles tilted and curved rims.
+
+```json
+{
+  "version": 1,
+  "checks": [{"name":"plan","view":"top"}],
+  "openings": [{"name":"bore","object":"rim","center_mm":[0,0,0],
+                "axis":[0,1,0],"radius_mm":40}],
+  "contacts": {"checks":[{"name":"fit","objects":["rim"],"against":["core"],
+                "mode":"touch","max_mm":1}]}
+}
+```
+
+With `--fail-on-regression`, failure writes the report
 and exits with code 2. Invalid inputs exit with code 1.
 
 - Set `only`, `layout`, `lighting`, `size`, `shadow_size` and `limit` at
-  suite level. File paths resolve relative to the suite. Each check needs
+  suite level. Reviews use 2048 per side unless the suite sets another
+  size. File paths resolve relative to the suite. Each check needs
   a unique name and one view. Checks can override lighting and framing.
 - Rules use dotted paths into the appearance report. Set `min`, `max`,
   `max_increase` or `max_decrease`. A check's rule replaces the suite
@@ -630,8 +925,9 @@ warrant inspection while remaining inside the chosen limits.
 A split material retains the source identity for interior measurements.
 Material revisions starting with `v2:` track the applied finishes, textures,
 UVs, vertex colors and region assignments independently of file locations.
-When comparing to older revisions, material change is unknown. Numeric
-checks and regression limits still apply.
+Review comparisons require current material revisions, geometry revisions
+and geometry and shadow controls for each check. Regenerate incomplete
+baselines before comparing.
 Changing intent cannot waive a limit or make a missing sample pass.
 
 ### Track a surface through edits
@@ -672,19 +968,17 @@ The renderer exits after 15 idle minutes. Nothing runs at login.
 quadsworth daemon status
 quadsworth daemon stop
 quadsworth daemon start
-quadsworth --no-daemon render sample.qw single.png --pbr
+quadsworth --no-daemon render sample.qw single.png
 ```
 
 Project files remain authoritative. PBR requests reuse the GPU device,
 unchanged mesh buffers, textures, shadow layers and recent captures.
-Plain renders reuse the preview pipeline and last matching PNG.
 Inspect `session` for model reuse, timings and cache totals. Per-view
 work appears in `pbr.cache`, `appearance.render.cache` or
 `renders.<check>.cache`. Times inside the renderer exclude CLI startup.
 
 Use `--no-daemon` for a standalone request. `--no-cache` also bypasses
-disk checkpoints. If no connection can be established, the CLI runs
-standalone. Once submission starts, a missing reply stops the command.
+disk checkpoints. Connection failures and missing replies stop the command.
 Check any generated files before retrying.
 
 Set these optional variables before startup.
@@ -937,6 +1231,43 @@ within that band. Deep containment can go undetected. Use a project edit
 with `--dry-run` for mesh contacts in `settle`. Standalone `simulate`
 has no project geometry.
 
+### Smooth contact surfaces
+
+Use a separate obstacle group for low relief details that need less
+clearance. Keep the groups disjoint. The following example is a fragment
+of a `tailor` recipe.
+
+```json
+{
+  "obstacles": [
+    {"objects": ["form"], "gap": 3},
+    {"objects": ["trim*"], "gap": 1, "proxy_smoothing": null}
+  ],
+  "subdivide": 2
+}
+```
+
+`proxy_smoothing` filters a temporary copy of each obstacle with two
+iterations at strength 0.3 by default. It holds
+open boundaries fixed and reduces short ridges using differences
+between neighboring Laplacians. The source mesh stays unchanged.
+Both `settle` and `tailor` measure contacts against that copy. Inspect
+`proxies` in the contact report for the maximum displacement per object.
+Check real clearance and crossings against the original geometry.
+
+`contact_relaxation` runs automatically on subdivided `tailor` surfaces
+with mesh obstacles, using 12 iterations at strength 0.7. Each iteration
+averages the collision
+corrections across adjacent vertices and restores contact clearance.
+Pins stay fixed. The report gives the affected vertex count and peak
+change from the initial projection. This step leaves the original
+simulation nodes and pattern dimensions intact.
+
+Set either field to `null` to disable it. To tune a field, supply an object
+such as `{"iterations":4,"strength":0.5}`. Use 1–100 iterations and a strength
+greater than zero and at most one. Start low and measure the result
+again after changing mesh density.
+
 ### Accepting a result
 
 Inspect final speed, the worst edge and the worst contact. Optional
@@ -963,10 +1294,10 @@ describes the additional continuous tests needed for collision guarantees.
 quadsworth new fixture.qw --radius 14 --segments 128
 quadsworth sphere fixture.qw boss --center 16,0,0 --radius 8
 quadsworth join fixture.qw shell base boss --cell 0.5 --blend 2 \
-  --c2 --fair 12 --max-shift 0.4 --center 12,0,0 --radii 6,10,10 \
+  --fair 12 --max-shift 0.4 --center 12,0,0 --radii 6,10,10 \
   --local-blend 4 --dry-run --preview seam.png
 quadsworth join fixture.qw shell base boss --cell 0.5 --blend 2 \
-  --c2 --fair 12 --max-shift 0.4 --center 12,0,0 --radii 6,10,10 \
+  --fair 12 --max-shift 0.4 --center 12,0,0 --radii 6,10,10 \
   --local-blend 4
 quadsworth audit fixture.qw --only shell
 ```
@@ -987,10 +1318,10 @@ output can reuse an input name. One undo restores all operands.
   input order. Zero gives a sharp union at the grid resolution. The
   operation resamples the whole surface, blends linear vertex colors
   and mask weights, and smooths the extracted mesh. Vertex IDs change.
-- `--c2` uses a cubic smooth minimum with continuous second derivative
-  at the band edges. This applies to the field. The mesh still samples it
-  at `cell` resolution. The cubic blend fills less volume at equal width.
-- `--fair N` applies up to 512 curvature smoothing passes along the seam.
+- Positive blends use a cubic smooth minimum with continuous second
+  derivative at the band edges. The mesh samples it at `cell` resolution.
+- Positive blends receive four curvature smoothing passes along the seam.
+  Set `--fair N` to choose 0–512 passes.
   Mask weights attenuate this step. `--max-shift` caps cumulative fairing
   displacement from the extracted mesh in mm (default one cell).
 - Pair `--center` and `--radii` to localize these controls. `--local-blend`
@@ -1104,7 +1435,7 @@ quadsworth pick sample.qw front:512,512 front:590,500
 quadsworth pick sample.qw xyz:0,0,50 --object insert
 quadsworth mark sample.qw tip front:512,512 --object insert
 quadsworth render sample.qw detail.png --center 0,0,39 --span 36
-quadsworth render sample.qw solo.png --only insert --light -1,0.4,0.2
+quadsworth render sample.qw solo.png --only insert --lighting examples/lighting/studio.json
 quadsworth export sample.qw assembly.glb
 quadsworth export sample.qw insert.glb --only insert
 ```
@@ -1113,8 +1444,8 @@ quadsworth export sample.qw insert.glb --only insert
   up and +Z points toward the front camera.
 - Each tile is 1024 × 1024. Coordinates start at the tile's upper left.
   A sheet shows `front`, `three`, then `profile`. Other views are `back`,
-  `left`, `top` and `under`. Use `--view` for a single tile or `--clay` to
-  suppress vertex colors.
+  `left`, `top` and `under`. Use `--view` for a single tile or `--channel clay`
+  to suppress vertex colors.
 - Pixel picks return the nearest visible surface and object name. The
   `xyz:` form finds the nearest vertex. For detail or solo renders, pass
   the reported frame as `--center` and `--span` to pick. Use `--object` to
@@ -1193,7 +1524,7 @@ mesh resolution. Use [the channel recipe](examples/profile.json) on a
 or locally reversed triangles. They do not detect global self-intersections.
 Use narrow support near thin shells or adjacent surfaces.
 
-## Finishing and recipe compatibility
+## Finishing and recipes
 
 A brush uses `--at`, optional repeated `--via` points and `--to`. Targets can
 be vertex marks, view pixels or `xyz:X,Y,Z`. Set `--radius` in mm.
@@ -1207,13 +1538,9 @@ For smooth, `--iterations 10` runs ten passes with the same footprint.
 | smooth, mask, unmask | `--amount` from 0 to 1 |
 | tint | Linear RGB `--color R,G,B` and opacity `--amount` from 0 to 1 |
 
-The interactive `stroke` command retires grab, clay, flatten and pinch.
-Existing projects and JSON recipes can still replay them.
-
 `clear` resets one object's mask. `apply` accepts one or more JSON arrays.
 A batch is saved only after all edits and any requested preview succeed.
-Undo and redo count individual edits. An array can contain ordinary stroke
-records or operations such as the following.
+Undo and redo count individual edits. Each entry names one operation.
 
 ```json
 [
@@ -1222,7 +1549,7 @@ records or operations such as the following.
     "stops":[[0,[0.8,0.4,0.1]],[6,[0.2,0.1,0.0]]]}},
   {"mirror":{"object":"cap","name":"copy"}},
   {"translate":{"object":"copy","delta":[0,1,0]}},
-  {"brush":"smooth","at":"front:512,512","radius":25,"amount":0.5}
+  {"stroke":{"brush":"smooth","at":"front:512,512","radius":25,"amount":0.5}}
 ]
 ```
 
@@ -1236,20 +1563,19 @@ and seats the edge against an undeformed sphere. Supply `object`, `target`,
 An optional `lower_profile` varies the underside. `relax` controls smoothing.
 Set `transition_mm` to scale the profile, border and relaxation transition
 widths together (default 1 mm). The signed `seat_offset_mm` places the cut
-edge along Z relative to the sphere. It defaults to −0.02 times
-`transition_mm`. Use zero for a flush edge. Scale both distances with the
-rest of the recipe when changing units or size.
+edge along Z relative to the sphere. The default is flush (0 mm). Scale both
+distances with the rest of the recipe when changing units or size.
 `border` defines width, upper and lower colors. Mirrored fitting requires
 a reflected target. The cut produces an open boundary, not a solid boolean.
 Use sufficient mesh density and review the fit from multiple views.
 
 ## Import and export limits
 
-Version 2 reads static, embedded triangle GLBs. It flattens transforms
+Quadsworth reads static, embedded triangle GLBs. It flattens transforms
 and imports positions, indices and base or vertex colors. GLB import
 omits texture maps, UVs, skins, animations and editable hierarchies.
 GLB export generates UVs and textures from layout surface rules.
-Use a static GLB export to transfer a version 1 project.
+Project files use schema version 3. Rebuild earlier projects from recipes.
 
 ## Contributing and licensing
 

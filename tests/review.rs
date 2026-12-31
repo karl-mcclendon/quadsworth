@@ -50,6 +50,15 @@ impl Drop for Workspace {
 }
 
 #[test]
+fn unavailable_daemon_fails_before_rendering() {
+    let dir = Workspace::new("runtime");
+    dir.ok("new a.qw --segments 16");
+    fs::write(dir.0.join("run"), b"occupied").unwrap();
+    dir.call("render a.qw frame.png", 1);
+    assert!(!dir.0.join("frame.png").exists());
+}
+
+#[test]
 fn daemon_releases_inherited_descriptors() {
     use std::{
         io::Read,
@@ -127,6 +136,7 @@ fn review_across_edits() {
     let base = dir.ok(cmd);
     assert_eq!(base["session"]["daemon"], true);
     assert_eq!(base["passed"], true);
+    assert_eq!(base["renders"]["sample"]["shadow_size"], 256);
     assert_eq!(base["renders"]["sample"]["cache"]["scene_hit"], false);
     dir.write("baseline.json", &base);
     let compare = format!("{cmd} --baseline baseline.json --fail-on-regression");
@@ -155,9 +165,16 @@ fn review_across_edits() {
         edited["checks"]["sample"]["region"]["center"],
         base["checks"]["sample"]["region"]["center"]
     );
+    suite.as_object_mut().unwrap().remove("shadow_size");
+    dir.write("suite.json", &suite);
+    assert_eq!(dir.ok(cmd)["renders"]["sample"]["shadow_size"], 2048);
     let plain = "render a.qw plain.png --view front";
-    assert_eq!(dir.ok(plain)["preview_cache_hit"], false);
-    assert_eq!(dir.ok(plain)["preview_cache_hit"], true);
+    let first = dir.ok(plain);
+    assert_eq!(first["pbr"]["channel"], "beauty");
+    assert_eq!(first["pbr"]["shadow_size"], 8192);
+    assert_eq!(first["pbr"]["shadow_mode"], "corrected");
+    assert_eq!(first["pbr"]["cache"]["frame_hits"], 0);
+    assert_eq!(dir.ok(plain)["pbr"]["cache"]["frame_hits"], 1);
     dir.ok(&format!("{plain} --preview sheet.png"));
     assert!(dir.0.join("sheet.png").is_file());
     dir.call(&format!("{plain} --preview ./plain.png"), 1);
@@ -165,8 +182,8 @@ fn review_across_edits() {
     dir.ok(&format!("--no-daemon {plain}"));
     assert_eq!(image, fs::read(dir.0.join("plain.png")).unwrap());
     assert_eq!(
-        dir.ok(&format!("{plain} --span 75"))["preview_cache_hit"],
-        false
+        dir.ok(&format!("{plain} --span 75"))["pbr"]["cache"]["frame_hits"],
+        0
     );
     dir.ok("density a.qw 64");
     dir.call(cmd, 1);

@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+#[path = "contact_surface.rs"]
+mod contact_surface;
+pub(crate) use contact_surface::Smoothing;
+
 fn default_capture() -> f64 {
     12.
 }
@@ -15,6 +19,8 @@ pub struct Obstacle {
     pub objects: Vec<String>,
     #[serde(default)]
     pub gap: f64,
+    #[serde(default = "Smoothing::default_proxy")]
+    proxy_smoothing: Option<Smoothing>,
     #[serde(default = "default_capture")]
     capture: f64,
     #[serde(default)]
@@ -28,6 +34,7 @@ impl Obstacle {
         Self {
             objects,
             gap: 0.,
+            proxy_smoothing: None,
             capture: default_capture(),
             reverse: false,
             low: None,
@@ -157,6 +164,7 @@ fn partition(tree: &mut Vec<Node>, faces: &mut [Triangle], offset: usize, root: 
 }
 
 struct Surface {
+    proxy_move: Option<f64>,
     name: String,
     bounds: Bounds,
     gap: f64,
@@ -184,7 +192,13 @@ impl Surface {
         bounds: Bounds,
         normals: bool,
     ) -> Result<Self> {
-        let positions: Vec<_> = mesh.p.iter().map(|p| p.as_dvec3()).collect();
+        let mut positions: Vec<_> = mesh.p.iter().map(|p| p.as_dvec3()).collect();
+        let proxy_move = spec
+            .proxy_smoothing
+            .as_ref()
+            .map(|s| s.proxy(mesh, &mut positions))
+            .transpose()
+            .map_err(|e| anyhow::anyhow!("collider {name}: {e}"))?;
         let mut corners = vec![DVec3::ZERO; if normals { positions.len() } else { 0 }];
         let mut boundary = vec![false; corners.len()];
         let mut edges = HashMap::new();
@@ -237,6 +251,7 @@ impl Surface {
         partition(&mut tree, &mut triangles, 0, 0);
         Ok(Self {
             name: name.to_string(),
+            proxy_move,
             bounds,
             gap: spec.gap,
             capture: spec.capture,
@@ -430,7 +445,19 @@ impl Environment {
                 }
             }
         }
-        json!({"max_penetration_mm":max_depth,"worst_contact":worst,"contacts":contacts,"surfaces":self.surfaces.len(),"triangles":self.surfaces.iter().map(|s|s.triangles.len()).sum::<usize>()})
+        let mut report = json!({"max_penetration_mm":max_depth,"worst_contact":worst,"contacts":contacts,"surfaces":self.surfaces.len(),"triangles":self.surfaces.iter().map(|s|s.triangles.len()).sum::<usize>()});
+        let proxies: Vec<_> = self
+            .surfaces
+            .iter()
+            .filter_map(|s| {
+                s.proxy_move
+                    .map(|m| json!({"object":s.name,"max_offset_mm":m}))
+            })
+            .collect();
+        if !proxies.is_empty() {
+            report["proxies"] = Value::Array(proxies)
+        }
+        report
     }
 }
 
@@ -481,6 +508,57 @@ impl Ray {
                 *limit = t;
             }
         }
+    }
+}
+
+pub(crate) struct Projector {
+    surface: Surface,
+    normals: Vec<DVec3>,
+}
+
+impl Projector {
+    pub(crate) fn new(mesh: &Mesh, name: &str) -> Result<Self> {
+        let bounds = Bounds(DVec3::NEG_INFINITY, DVec3::INFINITY);
+        let spec = Obstacle::support(vec![name.to_owned()]);
+        let surface = Surface::new(mesh, name, &spec, bounds, false)?;
+        let normals = mesh.normals().into_iter().map(|v| v.as_dvec3()).collect();
+        Ok(Self { surface, normals })
+    }
+
+    pub(crate) fn ray(&self, origin: DVec3, dir: DVec3) -> Option<DVec3> {
+        let dir = dir.try_normalize()?;
+        let inv = dir.signum() / dir.abs().max(DVec3::splat(1e-30));
+        let mut t = f64::INFINITY;
+        Ray {
+            origin,
+            dir,
+            inv,
+            bias: 0.,
+        }
+        .trace(&self.surface, 0, &mut t);
+        t.is_finite().then(|| origin + dir * t)
+    }
+
+    pub(crate) fn sample(&self, p: DVec3) -> Result<(DVec3, DVec3)> {
+        ensure!(p.is_finite(), "nonfinite projection point");
+        let mut best = Nearest {
+            point: DVec3::ZERO,
+            feature: Feature::Face,
+            distance2: f64::INFINITY,
+            triangle: usize::MAX,
+        };
+        let s = &self.surface;
+        s.query(p, 0, &mut best);
+        ensure!(best.triangle != usize::MAX, "no nearest triangle");
+        let tri = &s.triangles[best.triangle];
+        let [a, b, c] = tri.vertices.map(|v| s.positions[v]);
+        let [i, j, k] = tri.vertices.map(|v| self.normals[v]);
+        let n = (b - a).cross(c - a);
+        let d = best.point - a;
+        let y = d.cross(c - a).dot(n) / n.length_squared();
+        let z = (b - a).cross(d).dot(n) / n.length_squared();
+        let normal = (i * (1. - y - z) + j * y + k * z).normalize_or(tri.normal);
+        Ok((best.point, normal))
     }
 }
 
@@ -694,9 +772,77 @@ mod tests {
     }
 
     #[test]
+    fn proxy_preserves_the_source_and_open_edges() {
+        let mut parts = panel();
+        let mesh = parts.get_mut("plane").unwrap();
+        mesh.p.push(Vec3::Z * 2.);
+        mesh.f = vec![[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]];
+        let original = mesh.p.clone();
+        let automatic =
+            Environment::build(&parts, &[obstacle(json!({"objects":["plane"]}))]).unwrap();
+        assert!(automatic.surfaces[0].positions[4].z < 2.);
+        let exact = obstacle(json!({"objects":["plane"],"proxy_smoothing":null}));
+        let stored = serde_json::to_value(exact).unwrap();
+        assert_eq!(stored.get("proxy_smoothing"), Some(&Value::Null));
+        let exact = Environment::build(&parts, &[obstacle(stored)]).unwrap();
+        assert_eq!(exact.surfaces[0].positions[4], DVec3::Z * 2.);
+        let env = Environment::build(
+            &parts,
+            &[obstacle(
+                json!({"objects":["plane"],"proxy_smoothing":{"iterations":1,"strength":0.5}}),
+            )],
+        )
+        .unwrap();
+        let p = &env.surfaces[0].positions;
+        assert_eq!(original, parts["plane"].p);
+        for i in 0..4 {
+            assert_eq!(p[i], original[i].as_dvec3())
+        }
+        assert_eq!(p[4], DVec3::Z * 1.5);
+        assert_eq!(env.measure(&[], &[])["proxies"][0]["max_offset_mm"], 0.5);
+        assert!((env.nearest_mm(DVec3::Z * 4.).unwrap() - 2.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn relaxed_contacts_share_displacement_and_preserve_pins_and_clearance() {
+        let parts = panel();
+        let env = Environment::build(
+            &parts,
+            &[obstacle(
+                json!({"objects":["plane"],"gap":1.0,"low":[-1,-1,-2],"high":[1,1,2]}),
+            )],
+        )
+        .unwrap();
+        let mut mesh = panel().remove("plane").unwrap();
+        mesh.p.push(Vec3::ZERO);
+        mesh.f = vec![[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]];
+        let source: Vec<_> = mesh.p.iter().map(|v| v.as_dvec3()).collect();
+        let mut p = source.clone();
+        let w = [0., 1., 1., 1., 1.];
+        let radii = [0.; 5];
+        env.project(&mut p, &source, &w, &radii, 0.);
+        assert_eq!(p[4], DVec3::Z);
+        let config: Smoothing =
+            serde_json::from_value(json!({"iterations":5,"strength":0.6})).unwrap();
+        let report = config.relax(&mesh, &mut p, &w, &env, &radii).unwrap();
+        assert_eq!(report["affected_vertices"], 3);
+        assert_eq!(p[0], source[0]);
+        assert_eq!(p[4], DVec3::Z);
+        assert!(p[1..4].iter().all(|v| v.z > 0. && v.z < 1.));
+        assert_eq!(env.measure(&p, &radii)["max_penetration_mm"], 0.);
+        let mut free = source.clone();
+        config
+            .relax(&mesh, &mut free, &w, &Environment::default(), &radii)
+            .unwrap();
+        assert_eq!(source, free);
+    }
+
+    #[test]
     fn invalid_selection_and_contact_dimensions_fail() {
         for spec in [
             json!({"objects":["other"]}),
+            json!({"objects":["plane"],"proxy_smoothing":{"iterations":0,"strength":0.5}}),
+            json!({"objects":["plane"],"proxy_smoothing":{"iterations":1,"strength":1.01}}),
             json!({"objects":["plane"],"gap":-1}),
             json!({"objects":["plane"],"capture":-1}),
             json!({"objects":["plane"],"low":[2,3,4],"high":[1,4,6]}),

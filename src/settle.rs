@@ -205,6 +205,33 @@ struct Outcome {
 }
 
 impl Settle {
+    pub(crate) fn drape(
+        mut self,
+        parts: &Objects,
+        mesh: &mut Mesh,
+        pins: BTreeSet<usize>,
+    ) -> Result<Deformation> {
+        self.points = mesh.p.iter().map(|p| p.as_dvec3()).collect();
+        self.triangles = mesh.f.iter().map(|t| t.map(|i| i as usize)).collect();
+        self.pins = pins.into_iter().collect();
+        let result = self.solve_in(&Environment::build(parts, &self.obstacles)?)?;
+        let mut summary = Deformation {
+            max_error_mm: result.error,
+            simulations: vec![result.report],
+            ..Deformation::default()
+        };
+        for (point, x) in mesh.p.iter_mut().zip(result.x) {
+            let moved = point.distance(x.as_vec3());
+            if moved > 0. {
+                summary.changed_vertices += 1;
+                summary.max_move_mm = summary.max_move_mm.max(moved);
+            }
+            *point = x.as_vec3();
+        }
+        mesh.check()?;
+        Ok(summary)
+    }
+
     fn prepare(&self) -> Result<State> {
         let n = self.points.len();
         ensure!(

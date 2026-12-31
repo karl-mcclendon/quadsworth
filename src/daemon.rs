@@ -24,10 +24,7 @@ pub fn run(cli: &Cli) -> Result<Value> {
     }
     #[cfg(unix)]
     if !cli.no_daemon && !cli.no_cache {
-        match unix::dispatch() {
-            Ok(response) => return response,
-            Err(error) => eprintln!("renderer unavailable, using standalone mode: {error:#}"),
-        }
+        return unix::dispatch();
     }
     Session::default().execute(cli, false)
 }
@@ -209,7 +206,7 @@ mod unix {
             },
         )?
     }
-    pub fn dispatch() -> Result<Result<Value>> {
+    pub fn dispatch() -> Result<Value> {
         let args = env::args_os()
             .map(|s| {
                 s.into_string()
@@ -221,7 +218,7 @@ mod unix {
             cwd: env::current_dir()?,
         };
         let stream = acquire(true)?.context("renderer unavailable")?;
-        Ok(submit(stream, &req))
+        submit(stream, &req)
     }
     fn submit(stream: UnixStream, req: &Request) -> Result<Value> {
         request(stream, req)

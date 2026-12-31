@@ -15,6 +15,7 @@ struct Globals {
 struct Material {
     finish: vec4f,
     optical: vec4f,
+    fiber: vec4f,
 }
 @group(0) @binding(0) var<uniform> scene: Globals;
 @group(0) @binding(1) var depths: texture_depth_2d_array;
@@ -103,6 +104,10 @@ struct Sample {
     finish: vec3f,
     controls: vec2f,
 }
+fn fiberLobe(axis:vec3f,n:vec3f,h:vec3f,shift:f32,width:f32)->f32 {
+    let d=dot(h,axis*cos(shift)+n*sin(shift))/width;
+    return exp(-.5*d*d)/width;
+}
 fn evaluate(v:Vertex,front:bool) -> Sample {
     let base=textureSample(baseMap,repeatSampler,v.uv).rgb*v.tint;
     let orm=textureSample(ormMap,repeatSampler,v.uv).rgb;
@@ -125,7 +130,7 @@ fn evaluate(v:Vertex,front:bool) -> Sample {
     let ay=alpha;
     let vt=vec3f(ax*dot(view,t),ay*dot(view,b),nv);
     let reflectance=fresnel(f0,nv);
-    let reflection=sky(reflect(-view,n))*reflectance*(1.-.52*rough)*orm.r;
+    let reflection=sky(reflect(-view,n))*reflectance*(1.-.52*rough)*orm.r*mix(1.,.26,mat.fiber.x);
     var color=(sky(n)*diffuse*orm.r+reflection);
     var lit=color;
     var clay=sky(geo)*.55;
@@ -152,14 +157,26 @@ fn evaluate(v:Vertex,front:bool) -> Sample {
         let fuzz=mat.finish.z*(2.+inverse)*pow(max(1.-nh*nh,1e-6),.5*inverse)
             / (2.*PI*max(4.*(nl+nv-nl*nv),.01));
         let radiance=l.flux.rgb*nl;
-        let direct=(diffuse/PI+gloss+fuzz)*radiance;
+        var specular=gloss+fuzz;
+        var transmitted=vec3f(0.);
+        if mat.fiber.x>.5 {
+            let axis=unit(b-n*dot(b,n));
+            let width=.045+.34*alpha;
+            let primary=fiberLobe(axis,n,h,-mat.fiber.w,width);
+            let secondary=fiberLobe(axis,n,h,1.6*mat.fiber.w,width*1.65);
+            let pigment=sqrt(base);
+            specular=.014*spec*(vec3f(primary)+mat.fiber.y*secondary*pigment)*sqrt(nh);
+            let rim=max(0.,-dot(n,dir))*pow(1.-nv,2.)*max(0.,-dot(view,dir));
+            transmitted=l.flux.rgb*mat.fiber.z*rim*pigment/PI;
+        }
+        let direct=(diffuse/PI+specular)*radiance+transmitted;
         let power=dot(radiance,LUMA);
         risk+=max(0.,pair.y-pair.x)*power;
         loss+=pair*power;
         total+=power;
         lit+=direct;
         color+=direct*(1.-shade);
-        glint+=(gloss+fuzz)*radiance*(1.-shade);
+        glint+=specular*radiance*(1.-shade);
         clay+=l.flux.rgb*(.55/PI)*max(dot(geo,dir),0.);
     }
     let peak=max(max(color.r,color.g),color.b)*scene.eye.w;

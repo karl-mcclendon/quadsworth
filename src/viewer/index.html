@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Quadsworth</title>
+    <link rel="stylesheet" href="viewer.css" />
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <header>
+      <svg
+        class="logo"
+        viewBox="0 0 30 32"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2.1"
+        stroke-linejoin="round"
+      >
+        <path d="M15 2 28 9v14l-13 7L2 23V9zm0 28V16L2 9m13 7 13-7M9 6l13 7v7l-7 4" />
+        <path d="m20 22 9 6" />
+      </svg>
+      <strong>Quadsworth</strong><span class="slash">/</span><b id="name">Opening model</b
+      ><span id="live">Loading</span>
+      <div class="space"></div>
+      <button id="compare" hidden>Compare</button>
+      <button data-panel="objects" data-icon="layers" title="Objects (O)">Objects</button>
+      <button data-panel="studio" data-icon="sliders" title="Lighting, saved views and regions">Scene</button>
+      <button data-panel="history" data-icon="history" title="Project history"></button>
+      <i></i>
+      <button id="capture" data-icon="camera" title="Save PNG"></button>
+      <button id="fullscreen" data-icon="expand" title="Full screen"></button>
+    </header>
+    <main>
+      <canvas id="viewport" aria-label="Model viewport"></canvas>
+      <svg id="overlay">
+        <line hidden />
+        <circle hidden />
+        <circle hidden />
+        <text hidden />
+      </svg>
+      <nav id="rail" class="plate">
+        <button data-tool="select" data-icon="pointer" title="Orbit and select (V)" class="active"></button>
+        <button data-tool="measure" data-icon="ruler" title="Measure distance (M)"></button>
+        <button data-tool="region" data-icon="region" title="Mark Region (R)"></button>
+        <i></i>
+        <button id="focus" data-icon="focus" title="Frame selection (F)"></button>
+        <button id="fit" data-icon="fit" title="Fit model (Home)"></button>
+      </nav>
+      <canvas id="axes" width="180" height="180" title="Click an axis to align the camera"></canvas>
+      <div id="hint" class="plate" hidden></div>
+      <div id="message" hidden></div>
+      <aside class="plate" hidden>
+        <div class="row heading">
+          <strong id="title"></strong>
+          <div class="space"></div>
+          <button data-icon="close" id="close" title="Close (Esc)"></button>
+        </div>
+        <section id="objects" hidden>
+          <div class="row">
+            <input
+              id="filter"
+              type="search"
+              placeholder="Find object or material"
+              aria-label="Filter objects"
+            /><button id="show">Show all</button>
+          </div>
+          <div id="tree"></div>
+        </section>
+        <section id="history" hidden></section>
+        <section id="studio" hidden>
+          <h3>Studio lighting</h3>
+          <label>Rotation<input id="rotation" type="range" min="-180" max="180" value="0" /></label>
+          <label>Exposure<input id="exposure" type="range" min="0.25" max="2" step="0.05" value="1" /></label>
+          <label
+            >Shadows<select id="shadow">
+              <option value="0">Off</option>
+              <option value="2048">2K</option>
+              <option value="4096">4K</option>
+              <option value="8192" selected>8K</option>
+            </select></label
+          >
+          <h3>Saved views</h3>
+          <div class="row">
+            <input id="label" placeholder="View name" aria-label="View name" maxlength="60" /><button
+              id="save"
+            >
+              Save
+            </button>
+          </div>
+          <div id="views"></div>
+          <h3>Regions</h3>
+          <div id="regions"></div>
+        </section>
+        <section id="inspect" hidden></section>
+      </aside>
+      <div id="dock">
+        <div class="row plate" id="presets">
+          <button data-view="front">Front</button><button data-view="three">¾</button
+          ><button data-view="right">Right</button><button data-view="back">Back</button
+          ><button data-view="top">Top</button> <i></i><button id="projection">Ortho</button>
+        </div>
+        <div class="row plate" id="modes">
+          <button data-mode="studio" data-icon="sun" class="active">Studio</button
+          ><button data-mode="clay" data-icon="sphere">Clay</button
+          ><button data-mode="albedo" data-icon="paint">Albedo</button
+          ><button data-mode="normals" data-icon="normal">Normals</button
+          ><button data-mode="wire" data-icon="mesh">Wire</button>
+        </div>
+      </div>
+    </main>
+    <footer>
+      <span id="stats">Preparing geometry…</span>
+      <div class="space"></div>
+      <span class="help">Drag to orbit　 ·　 Shift + drag to pan　 ·　 Scroll to zoom</span>
+      <div class="space"></div>
+      <span id="engine"></span>
+    </footer>
+    <script type="module" src="viewer.js"></script>
+  </body>
+</html>

@@ -5,6 +5,10 @@ on:
     branches: [main]
     paths:
       - 'website/**'
+      - 'scripts/check-website.py'
+      - 'scripts/prepare-website.py'
+      - 'scripts/check-studio.mjs'
+      - 'src/viewer/**'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -27,12 +31,15 @@ jobs:
       - name: Check the static site
         run: |
           python3 scripts/check-public-source.py
+          python3 scripts/prepare-website.py
+          node --check --input-type=module < website/studio.js
+          node --check --input-type=module < src/viewer/viewer.js
           node --check website/viewer.js
           test -s website/index.html
           test -z "$(find website -type l -print -quit)"
           cmp LICENSE website/LICENSE
-          cmp examples/rocket.json website/rocket.json
-          cmp examples/rocket.png website/rocket.png
+          python3 scripts/check-website.py
+          node scripts/check-studio.mjs
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf
         with:
           path: website/

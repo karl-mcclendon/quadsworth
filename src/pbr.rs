@@ -2,7 +2,6 @@ use crate::{
     appearance, glb, gpu_material,
     reference_image::Image,
     scene::Objects,
-    session::Model,
     studio::{Camera, Studio},
 };
 use anyhow::{Context, Result, ensure};
@@ -16,6 +15,7 @@ use std::{
 #[path = "resident.rs"]
 mod resident;
 pub use resident::Pool;
+pub(crate) const REVIEW_SHADOW_SIZE: u32 = 2048;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -42,7 +42,7 @@ pub enum Channel {
     ShadowRisk,
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 #[group(id = "PbrOptions")]
 pub struct Options {
     #[arg(long, help = "Apply an export material layout to the original project")]
@@ -53,7 +53,7 @@ pub struct Options {
     pub size: Option<u32>,
     #[arg(
         long,
-        help = "Depth texels per light side (256 to 8192, powers of two)"
+        help = "Depth texels per light side (256 to 8192, powers of two, default 8192 unless set by lighting)"
     )]
     pub shadow_size: Option<u32>,
     #[arg(long, value_enum)]
@@ -597,8 +597,53 @@ fn save_passes(
     }
     Ok(paths)
 }
+pub(crate) struct Input<'a> {
+    pub parts: &'a Objects,
+    pub project: &'a crate::scene::Project,
+    pub frame: crate::mesh::Frame,
+    pub key: blake3::Hash,
+    pub path: &'a Path,
+}
+
+pub fn preview(
+    parts: &Objects,
+    project: &crate::scene::Project,
+    frame: crate::mesh::Frame,
+    path: &Path,
+    output: &Path,
+) -> Result<()> {
+    let mut hash = blake3::Hasher::new();
+    serde_json::to_writer(&mut hash, project)?;
+    let input = Input {
+        parts,
+        project,
+        frame,
+        path,
+        key: hash.finalize(),
+    };
+    sheet(input, &mut Pool::default(), output)
+}
+
+pub(crate) fn sheet(input: Input<'_>, pool: &mut Pool, output: &Path) -> Result<()> {
+    run(
+        input,
+        pool,
+        &crate::Camera::default(),
+        "sheet",
+        &Options {
+            shadow_size: Some(REVIEW_SHADOW_SIZE),
+            ..Default::default()
+        },
+        Job::Render {
+            output,
+            channel: Channel::Beauty,
+        },
+    )?;
+    Ok(())
+}
+
 pub fn run(
-    model: &Model,
+    model: Input<'_>,
     pool: &mut Pool,
     overrides: &crate::Camera,
     view: &str,
@@ -657,7 +702,7 @@ pub fn run(
             (None, Channel::Beauty)
         }
     };
-    let gpu = pool.open(model, &studio, opts, output, channel)?;
+    let gpu = pool.open(&model, &studio, opts, output, channel)?;
     let mut report = gpu.info.clone();
     report["cameras"] = json!(cameras);
     match job {

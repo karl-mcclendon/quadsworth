@@ -12,8 +12,7 @@ pub use material_audit::{AuditOptions, audit};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
-    io::{BufWriter, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -207,6 +206,7 @@ pub(crate) struct Prepared {
     inputs: BTreeSet<PathBuf>,
     pub meshes: Objects,
     pub assignments: blake3::Hasher,
+    pub source_faces: BTreeMap<String, Vec<Option<Vec<usize>>>>,
     pub streams: BTreeMap<String, Streams>,
     pub textures: Vec<Texture>,
     extensions: BTreeSet<&'static str>,
@@ -272,6 +272,9 @@ impl Prepared {
                 "KHR_materials_anisotropy",
                 json!({"anisotropyStrength":t.anisotropy}),
             );
+        }
+        if let Some(fiber) = t.fiber {
+            mat["extras"]["quadsworth_fiber"] = json!(fiber);
         }
         if t.specular != 1. || !t.specular_map.is_empty() {
             let mut spec = json!({"specularFactor":t.specular});
@@ -532,6 +535,10 @@ pub(crate) fn prepare(
                 .entry(key.clone())
                 .or_default()
                 .push((name.clone(), pack.meshes[key].p.len() - before));
+            pack.source_faces
+                .entry(key.clone())
+                .or_default()
+                .push(batch.faces);
             mat["name"] = json!(key);
             mat["doubleSided"] = json!(layer.double_sided);
             pack.materials.entry(key.clone()).or_insert(mat);
@@ -566,8 +573,51 @@ pub fn export(parts: &Objects, path: &Path) -> Result<()> {
     write_glb(parts, path, &Prepared::default())
 }
 fn write_glb(parts: &Objects, path: &Path, pack: &Prepared) -> Result<()> {
-    let materials =
-        (!pack.materials.is_empty()).then(|| pack.materials.values().collect::<Vec<_>>());
+    encode(
+        parts.iter(),
+        pack,
+        pack.materials.values().collect(),
+        pack.textures.iter().collect(),
+        || Ok(std::io::BufWriter::new(std::fs::File::create(path)?)),
+    )
+}
+pub(crate) fn chunk(pack: &Prepared, name: &String) -> Result<Vec<u8>> {
+    fn remap<'a>(v: &mut Value, all: &'a [Texture], used: &mut Vec<&'a Texture>) -> Result<()> {
+        if let Some(map) = v.as_object_mut() {
+            if let Some(i) = map.get_mut("index") {
+                let texture = all
+                    .get(i.as_u64().context("invalid texture index")? as usize)
+                    .context("missing texture")?;
+                *i = json!(used.len());
+                used.push(texture);
+            }
+            for entry in map.values_mut() {
+                remap(entry, all, used)?;
+            }
+        }
+        Ok(())
+    }
+    let mut material = pack.materials[name].clone();
+    let mut used = vec![];
+    remap(&mut material, &pack.textures, &mut used)?;
+    let mut bytes = vec![];
+    encode(
+        std::iter::once((name, &pack.meshes[name])),
+        pack,
+        vec![&material],
+        used,
+        || Ok(&mut bytes),
+    )?;
+    Ok(bytes)
+}
+fn encode<'a, W: Write>(
+    parts: impl Iterator<Item = (&'a String, &'a crate::mesh::Mesh)>,
+    pack: &Prepared,
+    materials: Vec<&Value>,
+    textures_used: Vec<&Texture>,
+    make_writer: impl FnOnce() -> Result<W>,
+) -> Result<()> {
+    let materials = (!materials.is_empty()).then_some(materials);
     let (mut nodes, mut meshes, mut accessors, mut views) = (vec![], vec![], vec![], vec![]);
     let mut bin = Vec::new();
     for (name, m) in parts {
@@ -634,7 +684,7 @@ fn write_glb(parts: &Objects, path: &Path, pack: &Prepared) -> Result<()> {
     }
     let mut images = Vec::new();
     let mut textures = Vec::new();
-    for image in &pack.textures {
+    for image in textures_used {
         let bytes = image.png()?;
         textures.push(json!({"source":images.len(),"sampler":0}));
         images.push(json!({"bufferView":views.len(),"mimeType":"image/png"}));
@@ -659,7 +709,8 @@ fn write_glb(parts: &Objects, path: &Path, pack: &Prepared) -> Result<()> {
     let mut json = serde_json::to_vec(&doc)?;
     json.resize(json.len().next_multiple_of(4), b' ');
     let length = u32::try_from(28 + json.len() + bin.len())?;
-    let mut f = BufWriter::new(File::create(path)?);
+
+    let mut f = make_writer()?;
     f.write_all(b"glTF")?;
     for n in [2, length, json.len() as u32] {
         f.write_all(&n.to_le_bytes())?;
@@ -756,11 +807,9 @@ mod preparation {
             ..Default::default()
         };
         let project = Project {
-            version: 1,
+            version: Project::VERSION,
             source: None,
             primitive: None,
-            marks: BTreeMap::new(),
-            frame: None,
             cursor: 0,
             history: vec![],
         };

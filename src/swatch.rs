@@ -131,7 +131,8 @@ fn shade(tile: &Tile, t: Texel, angle: f32) -> Vec3 {
     let diffuse = t.rgb * (1. - t.orm.z);
     let a = t.roughness().powi(2);
     let ax = a + (1. - a) * tile.anisotropy.powi(2);
-    let mut sum = t.orm.x * (diffuse * (0.19 + 0.07 * n.y) + 0.19 * schlick(f0, nv));
+    let reflection = if tile.fiber.is_some() { 0.26 } else { 1. };
+    let mut sum = t.orm.x * (diffuse * (0.19 + 0.07 * n.y) + 0.19 * reflection * schlick(f0, nv));
     let inv = 1. / tile.sheen_roughness.max(0.1).powi(2);
     let velvet = tile.sheen * t.rgb / t.rgb.max_element().max(0.05);
     let lights = [
@@ -154,11 +155,30 @@ fn shade(tile: &Tile, t: Texel, angle: f32) -> Vec3 {
     for (dir, energy, radius) in lights {
         let l = local(dir.normalize());
         let nl = n.dot(l);
+        let h = (v + l).normalize_or(Vec3::Z);
+        let nh = n.dot(h).max(0.);
+        if let Some(fiber) = tile.fiber {
+            let axis = Vec3::Y.reject_from_normalized(n).normalize_or_zero();
+            let width = 0.045 + 0.34 * a;
+            let shift = fiber.shift_deg.to_radians();
+            let lobe = |angle: f32, spread: f32| {
+                let (s, c) = angle.sin_cos();
+                let d = h.dot(c * axis + s * n) / spread;
+                (-0.5 * d * d).exp() / spread
+            };
+            let pigment = Vec3::new(t.rgb.x.sqrt(), t.rgb.y.sqrt(), t.rgb.z.sqrt());
+            let lobes = Vec3::splat(lobe(-shift, width))
+                + pigment * fiber.secondary * lobe(1.6 * shift, 1.65 * width);
+            let rim = (-nl).max(0.) * (1. - nv).powi(2) * (-v.dot(l)).max(0.);
+            sum += energy
+                * (nl.max(0.)
+                    * (diffuse * (Vec3::ONE - f0) / PI + 0.014 * t.specular * lobes * nh.sqrt())
+                    + fiber.backlight * rim * pigment / PI);
+            continue;
+        }
         if nl <= 0. {
             continue;
         }
-        let h = (v + l).normalize_or(Vec3::Z);
-        let nh = n.dot(h).max(0.);
         let f = schlick(f0, h.dot(v));
         let rx = ax.hypot(radius);
         let ry = a.hypot(radius);

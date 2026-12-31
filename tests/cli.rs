@@ -31,16 +31,36 @@ fn non_destructive_sculpt() {
     let ok = |line: &str| run(line, true);
     let base = ok("new a.qw --segments 128");
     assert_eq!(base["triangles"], 16128);
+    let mut project: Value = serde_json::from_slice(&fs::read(dir.join("a.qw")).unwrap()).unwrap();
+    assert_eq!(project["version"], 3);
+    assert!(project.get("marks").is_none() && project.get("frame").is_none());
+    project["version"] = 2.into();
+    fs::write(dir.join("obsolete.qw"), project.to_string()).unwrap();
+    run("inspect obsolete.qw", false);
     run("new a.qw", false);
     ok("mark a.qw pole front:512,512");
     let pole = ok("pick a.qw pole")["hit"]["point"][2].as_f64().unwrap();
     ok("stroke a.qw mask --at pole --radius 14 --amount 1");
     fs::write(
-        dir.join("legacy.json"),
+        dir.join("retired.json"),
         r#"[{"brush":"grab","at":"pole","radius":20,"delta":"0,0,3"}]"#,
     )
     .unwrap();
-    ok("apply a.qw legacy.json");
+    run("apply a.qw retired.json", false);
+    for record in [
+        r#"{"brush":"smooth","at":"pole","radius":20,"amount":0.5}"#,
+        r#"{"stroke":{"brush":"grab","at":"pole","radius":20,"amount":1}}"#,
+        r#"{"stroke":{"brush":"smooth","at":"pole","radius":20,"amount":0.5,"delta":null}}"#,
+    ] {
+        fs::write(dir.join("retired.json"), format!("[{record}]")).unwrap();
+        run("apply a.qw retired.json", false);
+    }
+    fs::write(
+        dir.join("smooth.json"),
+        r#"[{"stroke":{"brush":"smooth","at":"pole","radius":20,"amount":0.3}}]"#,
+    )
+    .unwrap();
+    ok("apply a.qw smooth.json");
     let depth = || ok("pick a.qw pole")["hit"]["point"][2].as_f64().unwrap();
     assert_eq!(pole, depth());
     ok("clear a.qw");
@@ -59,7 +79,7 @@ fn non_destructive_sculpt() {
     assert_eq!(ok("density a.qw 256")["triangles"], 65024);
     assert_eq!(ok("undo a.qw")["triangles"], 16128);
     let state = fs::read(dir.join("a.qw")).unwrap();
-    fs::write(dir.join("bad.json"),r#"[{"brush":"clay","at":"pole","amount":1,"radius":15},{"brush":"pinch","at":"missing","radius":9,"amount":0.2}]"#).unwrap();
+    fs::write(dir.join("bad.json"),r#"[{"stroke":{"brush":"inflate","at":"pole","amount":1,"radius":15}},{"stroke":{"brush":"smooth","at":"missing","radius":9,"amount":0.2}}]"#).unwrap();
     run("apply a.qw bad.json", false);
     run(
         "stroke a.qw grab --at point --radius -1 --delta 1,2,3",
@@ -737,9 +757,11 @@ fn guard_appearance_inputs_before_gpu_allocation() {
     let run = runner(&dir);
     run("new a.qw --segments 24", true);
     for line in [
-        "render a.qw a.png --pbr --size 0",
-        "render a.qw a.png --pbr --shadow-size 511",
-        "render a.qw a.png --pbr --light 1,1,1",
+        "render a.qw a.png --pbr",
+        "render a.qw a.png --clay",
+        "render a.qw a.png --size 0",
+        "render a.qw a.png --shadow-size 511",
+        "render a.qw a.png --light 1,1,1",
         "diagnose a.qw --appearance --view sheet",
         "diagnose a.qw --appearance --size 128 --probe 128,0",
         "diagnose a.qw --appearance --passes .",
@@ -767,7 +789,7 @@ fn inspect_material_and_shadow_controls() {
     fs::write(dir.join("layout.json"), layout.to_string()).unwrap();
     fs::write(dir.join("fiber.json"),serde_json::json!({"size":32,"tile_mm":[4,4],"layers":[{"pattern":"plain","period_mm":0.5,"height_mm":0.01,"color":0.04}]}).to_string()).unwrap();
     ok("compose a.qw scene.json");
-    let render = ok("render a.qw a.png --pbr --size 129 --shadow-size 512 --layout layout.json");
+    let render = ok("render a.qw a.png --size 129 --shadow-size 512 --layout layout.json");
     assert_eq!(render["pbr"]["textures"], 3);
     let png = fs::read(dir.join("a.png")).unwrap();
     assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 387);
@@ -920,5 +942,132 @@ fn audit_and_export_validate_surfaces_and_exclude_self_contacts() {
         assert_eq!(wear["contact_vertices"], 0);
         assert_eq!(wear["ao_max"], 0.);
     }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn guided_tassel_replays_and_exports_at_three_resolutions() {
+    let dir = std::env::temp_dir().join(format!("quadsworth-tassel-{}", std::process::id()));
+    let run = runner(&dir);
+    let ok = |line: &str| run(line, true);
+    let g = serde_json::json!({
+        "name":"trim","seed":31,"simulation":{"steps":24,"stiffness":0.008},
+        "regions":[{"name":"fringe","surface":"base","color":[0.2,0.5,0.6],
+            "guides":[{"name":"outer","outward":[0,0,1],"path":[[11,0,0,1,0.4],[17,0,0,1.8,0.6],[24,0,0,0.2,0.1]],
+                "twist_deg":15,"children":2,"fibers":4,"flyaway_mm":0.9}]}]
+    });
+    let write = |file: &str, value: &Value| fs::write(dir.join(file), value.to_string()).unwrap();
+    ok("new a.qw --radius 10 --segments 32");
+    let project = || fs::read(dir.join("a.qw")).unwrap();
+    let original = project();
+    write("guide.json", &g);
+    let preview = ok("groom a.qw guide.json --positions");
+    let guide = &preview["guides"][0];
+    assert_eq!(preview["objects"], 7);
+    assert!((guide["root_snap_mm"].as_f64().unwrap() - 1.).abs() < 1e-4);
+    assert!((guide["positions"][0][0].as_f64().unwrap() - 10.).abs() < 1e-4);
+    assert!(guide["positions"][2][1].as_f64().unwrap() < -0.1);
+    assert!(guide["max_length_error_mm"].as_f64().unwrap() < 0.05);
+    assert_eq!(ok("groom a.qw guide.json --detail stylized")["objects"], 3);
+    assert_eq!(ok("groom a.qw guide.json --detail game")["objects"], 1);
+    assert_eq!(original, project());
+    let mut bad = g.clone();
+    bad["regions"][0]["guides"][0]["normals"] = serde_json::json!([[1, 0, 0]]);
+    write("bad.json", &serde_json::json!([{"groom":bad}]));
+    run("apply a.qw bad.json", false);
+    assert_eq!(original, project());
+    write("recipe.json", &serde_json::json!([{"groom":g}]));
+    ok("apply a.qw recipe.json --grouped");
+    let saved = project();
+    run("apply a.qw recipe.json", false);
+    assert_eq!(
+        ok("audit a.qw --only trim_*")["audit"]["findings"],
+        serde_json::json!({})
+    );
+    assert_eq!(project(), saved);
+    let triangles = |d: &str| {
+        ok(&format!(
+            "export a.qw {d}.glb --groom-detail {d} --only trim_*"
+        ))["triangles"]
+            .as_u64()
+            .unwrap()
+    };
+    let game = triangles("game");
+    let medium = triangles("stylized");
+    let full = triangles("studio");
+    assert!(game < medium && medium < full);
+    assert_eq!(full, preview["triangles"]);
+    assert_eq!(project(), saved);
+    ok("undo a.qw");
+    ok("redo a.qw");
+    ok("--no-cache export a.qw replay.glb --only trim_*");
+    let contents = |file: &str| fs::read(dir.join(file)).unwrap();
+    assert_eq!(contents("studio.glb"), contents("replay.glb"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn surface_layers_and_tracked_visibility() {
+    use serde_json::json;
+    let dir = std::env::temp_dir().join(format!("quadsworth-cover-{}", std::process::id()));
+    let run = runner(&dir);
+    let save = |file: &str, v: &Value| fs::write(dir.join(file), v.to_string()).unwrap();
+    run("new shell.qw --segments 64", true);
+    run(
+        "region shell.qw anchor.json --object base --at 0,0,50 --radius 4",
+        true,
+    );
+    let region: Value =
+        serde_json::from_slice(&fs::read(dir.join("anchor.json")).unwrap()).unwrap();
+    let mut edits = json!([
+        {"conform":{"name":"plate","surface":"base","rows":[[[-12,-10,60],[12,-10,60]],[[-12,10,60],[12,10,60]]],
+            "along":[0,0,-1],"around":16,"steps":16,"offset_mm":2,"thickness_mm":1.5,"taper_mm":5,"edge_offset_mm":1,"color":[0.2,0.1,0.1]}},
+        {"distribute":{"name":"fin","surface":"plate","paths":[[[-6,-7,55,0.25,1,0.5],[-6,7,55,0.25,1,0.5]],[[0,-7,55,0.25,1,0.5],[0,7,55,0.25,1,0.5]],[[6,-7,55,0.25,1,0.5],[6,7,55,0.25,1,0.5]]],"density":[1,3],"count":5,"segments":16,"steps":3,"exclude":[{"center_mm":[0,-7,51.5],"radius_mm":1}],"colors":[[0.4,0.2,0.3]]}}
+    ]);
+    save("patch.json", &edits);
+    run("apply shell.qw patch.json --grouped", true);
+    let audit = run("audit shell.qw", true);
+    assert_eq!(audit["audit"]["checked"], 6);
+    assert_eq!(audit["audit"]["findings"], json!({}));
+    run("audit shell.qw --only fin1", false);
+    let mut suite = json!({"checks":[{"name":"seal","region":region,"under":["base"],"cover":["plate"],"spacing_mm":1,"min_gap_mm":1.5,"direction":[0,0,1],"up":[0,1,0],"tilt_deg":15}]});
+    save("test.json", &suite);
+    let cmd = "coverage shell.qw --suite test.json";
+    let result = run(cmd, true);
+    assert_eq!(result["passed"], true, "{result}");
+    assert_eq!(
+        result["checks"]["seal"]["views"].as_array().unwrap().len(),
+        5
+    );
+    save("baseline.json", &result);
+    run("undo shell.qw", true);
+    run(cmd, false);
+    run("redo shell.qw", true);
+    assert_eq!(run(cmd, true), result);
+    save(
+        "move.json",
+        &json!([{"translate":{"object":"plate","delta":[16,0,0]}}]),
+    );
+    run("apply shell.qw move.json", true);
+    let compare = format!("{cmd} --baseline baseline.json");
+    let changed = run(&compare, true);
+    assert_eq!(changed["passed"], false);
+    let view = &changed["checks"]["seal"]["views"][0];
+    assert!(view["missing_cover"].as_u64().unwrap() > 0);
+    assert_eq!(view["new_violations"], view["violations"]);
+    run(&format!("{compare} --fail-on-regression"), false);
+    suite["checks"][0]["spacing_mm"] = json!(2);
+    save("test.json", &suite);
+    run(&compare, false);
+    suite["checks"][0]["rect_mm"] = json!([80, 80, 82, 82]);
+    suite["checks"][0]["max_violations"] = json!(1000);
+    save("test.json", &suite);
+    let absent = run(cmd, true);
+    assert_eq!(absent["passed"], false);
+    assert_eq!(absent["checks"]["seal"]["views"][0]["missing_source"], 4);
+    edits[0]["conform"]["name"] = json!("broken");
+    edits[0]["conform"]["along"] = json!([0, 0, 1]);
+    save("miss.json", &json!([edits[0]]));
+    run("apply shell.qw miss.json", false);
     fs::remove_dir_all(&dir).unwrap();
 }

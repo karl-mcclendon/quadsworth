@@ -143,11 +143,12 @@ fn solid(rgb: [u8; 3]) -> glb::Texture {
     }
 }
 
-fn uniforms(mat: &Value) -> [f32; 8] {
+fn uniforms(mat: &Value) -> [f32; 12] {
     let scalar = |value: &Value, fallback: f32| value.as_f64().map_or(fallback, |x| x as f32);
     let pbr = &mat["pbrMetallicRoughness"];
     let ext = &mat["extensions"];
     let sheen = &ext["KHR_materials_sheen"];
+    let fiber = &mat["extras"]["quadsworth_fiber"];
     [
         scalar(&pbr["roughnessFactor"], 1.),
         scalar(&pbr["metallicFactor"], 1.),
@@ -157,6 +158,10 @@ fn uniforms(mat: &Value) -> [f32; 8] {
         scalar(&ext["KHR_materials_specular"]["specularFactor"], 1.),
         u8::from(mat["normalTexture"]["index"].is_u64()) as f32,
         u8::from(mat["doubleSided"].as_bool().unwrap_or(false)) as f32,
+        u8::from(fiber.is_object()) as f32,
+        scalar(&fiber["secondary"], 0.),
+        scalar(&fiber["backlight"], 0.),
+        scalar(&fiber["shift_deg"], 0.).to_radians(),
     ]
 }
 
@@ -396,16 +401,36 @@ mod tests {
     #[test]
     fn uniform_order_matches_finish_and_optical_vectors() {
         let constant = json!({"pbrMetallicRoughness":{"roughnessFactor":0.76,"metallicFactor":0}});
-        assert_eq!(uniforms(&constant), [0.76, 0., 0., 0., 0., 1., 0., 0.]);
+        assert_eq!(
+            uniforms(&constant),
+            [0.76, 0., 0., 0., 0., 1., 0., 0., 0., 0., 0., 0.]
+        );
         let textured = json!({
             "pbrMetallicRoughness":{"metallicRoughnessTexture":{"index":2}},
             "normalTexture":{"index":1},"doubleSided":true,
+            "extras":{"quadsworth_fiber":{"secondary":0.4,"backlight":0.2,"shift_deg":5}},
             "extensions":{
                 "KHR_materials_sheen":{"sheenColorFactor":[0.33,0.33,0.33],"sheenRoughnessFactor":0.45},
                 "KHR_materials_specular":{"specularFactor":0.7},
                 "KHR_materials_anisotropy":{"anisotropyStrength":0.09}
             }
         });
-        assert_eq!(uniforms(&textured), [1., 1., 0.33, 0.45, 0.09, 0.7, 1., 1.]);
+        assert_eq!(
+            uniforms(&textured),
+            [
+                1.,
+                1.,
+                0.33,
+                0.45,
+                0.09,
+                0.7,
+                1.,
+                1.,
+                1.,
+                0.4,
+                0.2,
+                5f32.to_radians()
+            ]
+        );
     }
 }

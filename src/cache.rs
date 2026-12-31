@@ -48,8 +48,6 @@ impl Cache {
             env!("QUADSWORTH_BUILD"),
             project.version,
             &project.primitive,
-            project.frame,
-            &project.marks,
             density,
             source.map(|s| *blake3::hash(s).as_bytes()),
         );

@@ -75,7 +75,12 @@ pub enum Edit {
     },
     Frame(Option<Frame>),
     Join(crate::join::Join),
+    Shell(Box<crate::shell::Shell>),
+    Route(Box<crate::route::Route>),
+    Assembly(Box<crate::assembly::Assembly>),
+    Relations(Box<crate::relations::Relations>),
     Settle(Box<crate::settle::Settle>),
+    Groom(Box<crate::groom::Groom>),
     Tailor(Box<crate::settle::pattern::Pattern>),
     Clearance(crate::clearance::Clearance),
     Release {
@@ -109,6 +114,8 @@ pub enum Edit {
         striation: Option<(u32, f32, u32)>,
         band: Option<[f32; 2]>,
     },
+    Conform(Box<crate::covering::Conform>),
+    Distribute(Box<crate::covering::Distribute>),
     Loft(crate::surface::Loft),
     Sweep(crate::surface::Sweep),
     Transform {
@@ -134,9 +141,6 @@ pub struct Project {
     pub version: u32,
     pub source: Option<PathBuf>,
     pub primitive: Option<Sphere>,
-    #[serde(default)]
-    pub marks: BTreeMap<String, u32>,
-    pub frame: Option<Frame>,
     pub cursor: usize,
     pub history: Vec<Edit>,
 }
@@ -150,7 +154,7 @@ pub fn select<'a>(parts: &'a mut Objects, name: Option<&str>) -> Result<&'a mut 
         .get_mut(name)
         .with_context(|| format!("missing object {name}, select --object"))
 }
-fn insert(parts: &mut Objects, name: &str, m: Mesh) -> Result<()> {
+pub(crate) fn insert(parts: &mut Objects, name: &str, m: Mesh) -> Result<()> {
     ensure!(
         !name.is_empty() && !parts.contains_key(name),
         "empty or duplicate object name {name}"
@@ -165,7 +169,7 @@ impl Edit {
             _ => std::slice::from_ref(self),
         }
     }
-    fn run(&self, objects: &mut Objects) -> Result<Option<Deformation>> {
+    pub(crate) fn run(&self, objects: &mut Objects) -> Result<Option<Deformation>> {
         match self {
             Self::Group { .. } => anyhow::bail!("groups cannot nest"),
             Self::Frame(Some(f)) => ensure!(
@@ -174,8 +178,13 @@ impl Edit {
             ),
             Self::Frame(None) | Self::Density(_) | Self::Clearance(_) | Self::Release { .. } => {}
             Self::Join(op) => op.run(objects)?,
+            Self::Shell(op) => return op.run(objects).map(Some),
+            Self::Route(_) | Self::Assembly(_) | Self::Relations(_) => {}
+            Self::Groom(op) => return op.run(objects).map(Some),
             Self::Tailor(op) => return op.run(objects).map(Some),
             Self::Settle(op) => return op.run(objects).map(Some),
+            Self::Conform(op) => op.run(objects)?,
+            Self::Distribute(op) => op.run(objects)?,
             Self::Loft(op) => insert(
                 objects,
                 &op.name,
@@ -358,6 +367,19 @@ pub fn canonical_patterns(patterns: &[String]) -> Vec<&str> {
     names
 }
 impl Project {
+    pub const VERSION: u32 = 3;
+
+    pub fn read(bytes: &[u8]) -> Result<Self> {
+        let project: Self = serde_json::from_slice(bytes)?;
+        ensure!(
+            project.version == Self::VERSION,
+            "expected project version {}",
+            Self::VERSION
+        );
+        ensure!(project.cursor <= project.history.len(), "invalid history");
+        Ok(project)
+    }
+
     pub fn visible_frame(&self, parts: &mut Objects, only: &[String]) -> Result<Frame> {
         let frame = if only.is_empty() {
             self.camera(self.cursor).unwrap_or_else(|| framing(parts))
@@ -386,7 +408,7 @@ impl Project {
                     None
                 }
             })
-            .unwrap_or(self.frame)
+            .flatten()
     }
     pub fn push(&mut self, edit: Edit) {
         self.history.truncate(self.cursor);
@@ -500,10 +522,7 @@ impl Project {
     }
     fn initial(&self, source: Option<&[u8]>, density: Option<u32>) -> Result<Objects> {
         if source.is_none() && self.primitive.is_none() {
-            ensure!(
-                density.is_none() && self.marks.is_empty(),
-                "invalid composition metadata"
-            );
+            ensure!(density.is_none(), "invalid composition metadata");
             return Ok(Objects::new());
         }
         let mut parts = if let Some(bytes) = source {
@@ -520,15 +539,7 @@ impl Project {
                 .context("missing source or primitive")?;
             Objects::from([("base".into(), s.build(density.unwrap_or(s.segments))?)])
         };
-        if !self.marks.is_empty() {
-            let base = select(&mut parts, None)?;
-            ensure!(
-                self.marks.values().all(|i| (*i as usize) < base.p.len()),
-                "invalid pinned vertex"
-            );
-            base.marks = self.marks.clone();
-        }
-        let frame = self.frame.unwrap_or_else(|| framing(&parts));
+        let frame = framing(&parts);
         ensure!(
             frame.span.is_finite() && frame.span > 0. && frame.center.is_finite(),
             "invalid frame"

@@ -1,5 +1,5 @@
 use crate::mesh::{Hit, Mesh, parse_vec};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use clap::{Args, ValueEnum};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -7,16 +7,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize, ValueEnum, Debug, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Brush {
-    #[value(skip)]
-    Grab,
     Inflate,
-    #[value(skip)]
-    Clay,
     Smooth,
-    #[value(skip)]
-    Flatten,
-    #[value(skip)]
-    Pinch,
     Crease,
     Mask,
     Unmask,
@@ -41,9 +33,7 @@ pub struct Stroke {
     #[arg(long, value_name = "MM")]
     pub radius: f32,
     #[arg(long, allow_hyphen_values = true)]
-    pub amount: Option<f32>,
-    #[arg(skip)]
-    pub delta: Option<String>,
+    pub amount: f32,
     #[arg(long)]
     #[serde(default)]
     pub mirror: bool,
@@ -144,19 +134,10 @@ impl Mesh {
                 "expected linear RGB in [0,1]"
             );
         }
-        let a = s.amount.unwrap_or(0.);
-        let mut delta = Vec3::ZERO;
-        if brush == Grab {
-            ensure!(s.amount.is_none(), "grab takes --delta only");
-            delta = parse_vec(s.delta.as_deref().context("grab requires --delta X,Y,Z")?)?;
-        } else {
-            ensure!(
-                s.delta.is_none() && s.amount.is_some() && a.is_finite(),
-                "expected --amount"
-            );
-            if matches!(brush, Smooth | Flatten | Pinch | Mask | Unmask | Tint) {
-                ensure!((0.0..=1.).contains(&a), "amount must be in [0,1]");
-            }
+        let a = s.amount;
+        ensure!(a.is_finite(), "amount must be finite");
+        if matches!(brush, Smooth | Mask | Unmask | Tint) {
+            ensure!((0.0..=1.).contains(&a), "amount must be in [0,1]");
         }
         let normals = self.normals();
         let path = std::iter::once(&s.at)
@@ -228,26 +209,15 @@ impl Mesh {
                 normals[i]
             };
             let mut shift = match brush {
-                Grab => delta,
-                Clay => axis * a,
                 Inflate => n * a,
-                Flatten => -axis * height * a,
-                Pinch => -tangent * a,
                 Crease => -n * a - tangent * (a.abs() / s.radius * 1.6).min(0.72),
                 Smooth | Tint | Mask | Unmask => unreachable!(),
             };
             if reflected {
                 shift = flip(shift);
             }
-            if s.mirror {
-                let x = point.x;
-                let blend = (x.abs() / (0.4 * margin.x)).min(1.);
-                let side = if center.x < 0. { -1. } else { 1. };
-                if brush == Grab {
-                    shift.x = delta.x * x.signum() * side * blend;
-                } else if x.abs() < 1e-4 {
-                    shift.x = 0.;
-                }
+            if s.mirror && point.x.abs() < 1e-4 {
+                shift.x = 0.;
             }
             *point += shift * weight;
             touched += 1;

@@ -1,16 +1,21 @@
 mod appearance;
+mod assembly;
 mod binding;
 mod cache;
 mod clearance;
 mod collider;
 mod contact;
+mod coverage;
+mod covering;
 mod crossings;
 mod daemon;
+mod dependencies;
 mod diagnostics;
 mod features;
 mod fit;
 mod glb;
 mod gpu_material;
+mod groom;
 mod join;
 mod layers;
 mod material;
@@ -19,6 +24,7 @@ mod output;
 mod pbr;
 mod probe;
 mod proxy;
+mod quality;
 mod reference;
 mod reference_camera;
 mod reference_errors;
@@ -26,13 +32,15 @@ mod reference_image;
 mod reference_raster;
 mod regions;
 mod regression;
-mod render;
+mod relations;
 mod review;
+mod route;
 mod scene;
 mod sculpt;
 mod section;
 mod session;
 mod settle;
+mod shell;
 mod solve;
 mod studio;
 mod subdivision;
@@ -41,12 +49,13 @@ mod swatch;
 #[cfg(test)]
 mod tests;
 mod uv;
+mod viewer;
 mod wear;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use glam::Vec3;
-use mesh::{Frame, Mesh, View, parse_vec};
+use mesh::{Frame, View, parse_vec};
 use scene::{Edit, Objects};
 use serde_json::json;
 use std::{
@@ -84,7 +93,7 @@ struct Cli {
     )]
     cache_info: bool,
 }
-#[derive(Args)]
+#[derive(Args, Default)]
 struct Camera {
     #[arg(long,value_parser=parse_vec,allow_hyphen_values=true)]
     center: Option<Vec3>,
@@ -115,6 +124,9 @@ struct SelectionPair {
 }
 #[derive(Subcommand)]
 enum Command {
+    #[command(about = "Open a local interactive 3D viewer or inspect a live session")]
+    #[command(name = "view")]
+    Viewer(viewer::Options),
     #[command(about = "Manage the automatically started local rendering process")]
     Daemon {
         #[arg(value_enum)]
@@ -176,6 +188,15 @@ enum Command {
             value_name = "X,Y"
         )]
         probe: Option<Vec<usize>>,
+    },
+    #[command(about = "Preview a guide groom and measure settling without editing the project")]
+    Groom {
+        file: PathBuf,
+        spec: PathBuf,
+        #[arg(long)]
+        positions: bool,
+        #[arg(long)]
+        detail: Option<groom::Detail>,
     },
     #[command(about = "Preview sewn panels and measure fit without editing the project")]
     Tailor {
@@ -303,6 +324,24 @@ enum Command {
         file: PathBuf,
         #[arg(long, value_delimiter = ',')]
         only: Vec<String>,
+    },
+    #[command(about = "Measure clearance, touch, compression and permitted overlaps")]
+    Contacts {
+        file: PathBuf,
+        #[arg(long)]
+        suite: PathBuf,
+        #[arg(long)]
+        fail_on_violation: bool,
+    },
+    #[command(about = "Verify surface coverage and exposed areas across tracked views")]
+    Coverage {
+        file: PathBuf,
+        #[arg(long)]
+        suite: PathBuf,
+        #[arg(long)]
+        baseline: Option<PathBuf>,
+        #[arg(long)]
+        fail_on_regression: bool,
     },
     #[command(about = "Project world-space points onto the outermost surface in a direction")]
     Project {
@@ -440,22 +479,21 @@ enum Command {
         view: String,
         #[command(flatten)]
         optics: pbr::Options,
-        #[arg(long, help = "Use physically based materials and shadow maps")]
-        pbr: bool,
-        #[arg(long, value_enum, conflicts_with = "clay")]
-        channel: Option<pbr::Channel>,
+        #[arg(long, value_enum, default_value = "beauty")]
+        channel: pbr::Channel,
         #[arg(long, value_delimiter = ',')]
         only: Vec<String>,
         #[command(flatten)]
         camera: Camera,
-        #[arg(long,value_parser=parse_vec,allow_hyphen_values=true)]
-        light: Option<Vec3>,
-        #[arg(long)]
-        clay: bool,
     },
     #[command(about = "Write static GLB meshes with normals and vertex colors")]
     Export {
         file: PathBuf,
+        #[arg(
+            long,
+            help = "Regenerate all procedural grooms at this detail for export only"
+        )]
+        groom_detail: Option<groom::Detail>,
         output: PathBuf,
         #[arg(
             long,
@@ -499,13 +537,6 @@ fn parent(file: &Path) -> &Path {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
 }
-fn merge(parts: &Objects) -> Mesh {
-    let mut m = Mesh::default();
-    for part in parts.values() {
-        m.append(part);
-    }
-    m
-}
 fn main() -> Result<()> {
     use Command::*;
     let cli = Cli::parse();
@@ -541,6 +572,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let file = match &cli.command {
+        Viewer(opts) => return opts.run(cli.no_cache),
         Daemon { .. } | Region { .. } | Review { .. } | Render { .. } => unreachable!(),
         Material {
             recipe,
@@ -567,8 +599,11 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Diagnose { file, .. }
+        | Groom { file, .. }
         | Tailor { file, .. }
         | Proxy { file, .. }
+        | Coverage { file, .. }
+        | Contacts { file, .. }
         | Layers { file, .. }
         | Crossings { file, .. }
         | Features { file, .. }
@@ -603,11 +638,9 @@ fn main() -> Result<()> {
     let mut project = if matches!(cli.command, Compose { .. }) {
         ensure!(!file.try_exists()?, "project already exists");
         scene::Project {
-            version: 2,
+            version: scene::Project::VERSION,
             source: None,
             primitive: None,
-            marks: Default::default(),
-            frame: None,
             cursor: 0,
             history: vec![],
         }
@@ -627,24 +660,16 @@ fn main() -> Result<()> {
             color: None,
         });
         scene::Project {
-            version: 2,
+            version: scene::Project::VERSION,
             source,
             primitive,
-            marks: Default::default(),
-            frame: None,
             cursor: 0,
             history: vec![],
         }
     } else {
         let bytes = fs::read(&file).with_context(|| file.display().to_string())?;
-        let v: serde_json::Value = serde_json::from_slice(&bytes)?;
-        ensure!(
-            v["version"] == 2,
-            "unsupported project. Import a static GLB with new --from"
-        );
-        serde_json::from_value(v)?
+        scene::Project::read(&bytes)?
     };
-    ensure!(project.cursor <= project.history.len(), "invalid history");
     let mut plan = output::Plan::default();
     plan.inputs.push(file.clone());
     plan.inputs
@@ -680,6 +705,17 @@ fn main() -> Result<()> {
         }
         MaterialAudit { layout, .. } if cli.preview.is_some() => {
             plan.inputs.extend(glb::layout_inputs(layout)?)
+        }
+        Contacts { suite, .. } => {
+            ensure!(cli.preview.is_none(), "contacts emits JSON only");
+            plan.inputs.push(suite.clone());
+        }
+        Coverage {
+            suite, baseline, ..
+        } => {
+            ensure!(cli.preview.is_none(), "coverage emits JSON only");
+            plan.inputs.push(suite.clone());
+            plan.inputs.extend(baseline.clone());
         }
         Project { points, .. } if points != Path::new("-") => plan.inputs.push(points.clone()),
         Fork { output, .. } => plan.outputs.push(output.clone()),
@@ -748,10 +784,6 @@ fn main() -> Result<()> {
             true
         }
         Stroke { stroke, .. } => {
-            ensure!(
-                stroke.amount.is_none_or(f32::is_finite),
-                "amount must be finite"
-            );
             project.push(Edit::Stroke(stroke.clone()));
             true
         }
@@ -768,18 +800,10 @@ fn main() -> Result<()> {
             recipes, grouped, ..
         } => {
             for recipe in recipes {
-                let batch: Vec<serde_json::Value> = serde_json::from_slice(
+                let edits: Vec<Edit> = serde_json::from_slice(
                     &fs::read(recipe).with_context(|| recipe.display().to_string())?,
                 )?;
-                ensure!(!batch.is_empty(), "empty recipe");
-                let mut edits = Vec::new();
-                for v in batch {
-                    edits.push(if v.get("brush").is_some() {
-                        Edit::Stroke(serde_json::from_value(v)?)
-                    } else {
-                        serde_json::from_value(v)?
-                    });
-                }
+                ensure!(!edits.is_empty(), "empty recipe");
                 if *grouped {
                     let name = recipe
                         .file_stem()
@@ -814,8 +838,76 @@ fn main() -> Result<()> {
         _ => false,
     };
     let mut cache = (!cli.no_cache).then(|| cache::Cache::new(dir));
+    if let Export {
+        groom_detail: Some(detail),
+        ..
+    } = &cli.command
+    {
+        let mut found = false;
+        for edit in &mut project.history[..project.cursor] {
+            let steps = match edit {
+                Edit::Group { edits, .. } => edits.as_mut_slice(),
+                e => std::slice::from_mut(e),
+            };
+            for step in steps {
+                if let Edit::Groom(g) = step {
+                    g.detail = *detail;
+                    found = true;
+                }
+            }
+        }
+        ensure!(found, "no active procedural groom to export");
+    }
     let (mut parts, stats) = project.build(dir, cache.as_mut(), dry_from)?;
     let gaps = clearance::evaluate(&project, &mut parts)?;
+    let dependencies = dependencies::resolve(&project, &mut parts)?;
+    if let Contacts {
+        suite,
+        fail_on_violation,
+        ..
+    } = &cli.command
+    {
+        let rules: relations::Relations =
+            serde_json::from_slice(&fs::read(suite).with_context(|| suite.display().to_string())?)?;
+        let result = rules.evaluate(&parts)?;
+        println!("{result}");
+        if *fail_on_violation && result["passed"] == false {
+            std::process::exit(2);
+        }
+        return Ok(());
+    }
+    if let Coverage {
+        suite,
+        baseline,
+        fail_on_regression,
+        ..
+    } = &cli.command
+    {
+        let result = coverage::run(&parts, suite, baseline.as_deref())?;
+        println!("{result}");
+        if *fail_on_regression && result["passed"] == false {
+            std::process::exit(2);
+        }
+        return Ok(());
+    }
+    if let Groom {
+        spec,
+        positions,
+        detail,
+        ..
+    } = &cli.command
+    {
+        let mut input: groom::Groom = if spec == Path::new("-") {
+            serde_json::from_reader(std::io::stdin().lock())?
+        } else {
+            serde_json::from_slice(&fs::read(spec).with_context(|| spec.display().to_string())?)?
+        };
+        if let Some(d) = detail {
+            input.detail = *d;
+        }
+        println!("{}", input.preview(&parts, *positions)?);
+        return Ok(());
+    }
     if let Tailor {
         spec, positions, ..
     } = &cli.command
@@ -947,6 +1039,7 @@ fn main() -> Result<()> {
                         json!({"name":name,"steps":edits.len(),"active":i<project.cursor});
                 }
             }
+            report["dependencies"] = dependencies;
             report["frame"] = json!(frame);
             for (name, m) in &parts {
                 let mut info = json!({"vertices":m.p.len(),"triangles":m.f.len(),"bounds_mm":m.bounds(),"masked_vertices":m.mask.iter().filter(|&&v|v>0.).count()});
@@ -1038,14 +1131,7 @@ fn main() -> Result<()> {
         _ => (),
     }
     if let Some(path) = cli.preview {
-        render::render(
-            &merge(&parts),
-            View::Sheet,
-            &path,
-            frame,
-            Vec3::new(-0.55, 0.74, 0.5),
-            false,
-        )?;
+        pbr::preview(&parts, &project, frame, &file, &path)?;
         report["preview"] = json!(path);
     }
     if dry_from.is_some() {

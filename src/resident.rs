@@ -1,5 +1,5 @@
 use super::*;
-use crate::session::{Model, digest};
+use crate::session::digest;
 use blake3::{Hash, Hasher};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc, time::Instant};
 
@@ -164,7 +164,7 @@ impl Pool {
     }
     fn prepare(
         &mut self,
-        model: &Model,
+        model: &Input<'_>,
         layout: Option<&Path>,
         output: Option<&Path>,
     ) -> Result<(Hash, bool)> {
@@ -180,7 +180,7 @@ impl Pool {
             self.hits += 1;
             return Ok((self.scenes[0].material, true));
         }
-        let pack = glb::prepare(&model.parts, &model.project, layout, output)?;
+        let pack = glb::prepare(model.parts, model.project, layout, output)?;
         ensure!(
             material == stamp(layout, output)?,
             "material sources changed while baking"
@@ -292,11 +292,11 @@ impl Pool {
             material,
             geometry: geometry.finalize(),
             layout: layout.map(Path::to_owned),
-            project: model.path.clone(),
+            project: model.path.to_owned(),
             batches: Rc::new(batches),
             names: Rc::new(names),
             surfaces: Rc::new(surfaces),
-            bounds: crate::scene::framing(&model.parts),
+            bounds: crate::scene::framing(model.parts),
             info: pack.report,
             bytes,
         });
@@ -304,7 +304,7 @@ impl Pool {
     }
     fn lighting(
         &mut self,
-        model: &Model,
+        model: &Input<'_>,
         studio: &Studio,
         mode: ShadowMode,
         channel: Channel,
@@ -331,7 +331,7 @@ impl Pool {
         let entry = if let Some(i) = self.setups.iter().position(|v| v.0 == key) {
             self.setups.remove(i).unwrap()
         } else {
-            let (mut settings, lights, layers) = setup(studio, &model.parts, mode, channel);
+            let (mut settings, lights, layers) = setup(studio, model.parts, mode, channel);
             settings.eye[3] = studio.exposure;
             (key, settings, lights, layers)
         };
@@ -408,7 +408,7 @@ impl Pool {
     }
     pub(super) fn open(
         &mut self,
-        model: &Model,
+        model: &Input<'_>,
         studio: &Studio,
         opts: &Options,
         output: Option<&Path>,

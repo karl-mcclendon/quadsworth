@@ -5,7 +5,6 @@ use crate::{
     scene::{Objects, Project},
 };
 use anyhow::{Context, Result, ensure};
-use clap::ValueEnum;
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -34,6 +33,16 @@ pub fn digest(path: &Path) -> Result<blake3::Hash> {
     Ok(h.finalize())
 }
 impl Model {
+    pub(crate) fn input(&self) -> pbr::Input<'_> {
+        pbr::Input {
+            parts: &self.parts,
+            project: &self.project,
+            frame: self.frame,
+            key: self.key,
+            path: &self.path,
+        }
+    }
+
     fn load(
         file: &Path,
         data: &[u8],
@@ -41,17 +50,14 @@ impl Model {
         only: &[String],
         cache_off: bool,
     ) -> Result<Self> {
-        let project: Project = serde_json::from_slice(data)?;
-        ensure!(
-            project.version == 2 && project.cursor <= project.history.len(),
-            "invalid project version or history"
-        );
+        let project = Project::read(data)?;
         let dir = parent(file);
         let source = project.source.as_ref().map(|s| dir.join(s));
         let key = revision(file_key, source.as_deref())?;
         let mut cache = (!cache_off).then(|| cache::Cache::new(dir));
         let (mut parts, _) = project.build(dir, cache.as_mut(), None)?;
         let gaps = clearance::evaluate(&project, &mut parts)?;
+        crate::dependencies::resolve(&project, &mut parts)?;
         let frame = project.visible_frame(&mut parts, only)?;
         ensure!(
             key == revision(file_key, source.as_deref())?,
@@ -102,11 +108,15 @@ fn revision(file_key: blake3::Hash, source: Option<&Path>) -> Result<blake3::Has
 pub struct Session {
     models: VecDeque<Rc<Model>>,
     gpu: pbr::Pool,
-    preview: crate::render::Preview,
     requests: u64,
 }
 impl Session {
-    fn model(&mut self, path: &Path, only: &[String], no_cache: bool) -> Result<(Rc<Model>, bool)> {
+    pub(crate) fn model(
+        &mut self,
+        path: &Path,
+        only: &[String],
+        no_cache: bool,
+    ) -> Result<(Rc<Model>, bool)> {
         extension(path, "qw")?;
         let bytes = fs::read(path).with_context(|| path.display().to_string())?;
         let mut h = blake3::Hasher::new();
@@ -241,7 +251,7 @@ impl Session {
             } => {
                 options.validate_appearance()?;
                 report["appearance"] = pbr::run(
-                    &model,
+                    model.input(),
                     &mut self.gpu,
                     camera,
                     view.as_deref().unwrap_or("front"),
@@ -258,9 +268,6 @@ impl Session {
                 view,
                 output,
                 camera,
-                light,
-                clay,
-                pbr,
                 optics,
                 channel,
                 ..
@@ -269,42 +276,23 @@ impl Session {
                 model.protect(output)?;
                 frame = camera.frame(frame)?;
                 report["frame"] = json!(frame);
-                if *pbr || optics.active() || channel.is_some() || view == "portrait" {
-                    ensure!(light.is_none(), "use --lighting for PBR lights");
-                    let channel = channel.unwrap_or(if *clay {
-                        pbr::Channel::Clay
-                    } else {
-                        pbr::Channel::Beauty
-                    });
-                    report["pbr"] = pbr::run(
-                        &model,
-                        &mut self.gpu,
-                        camera,
-                        view,
-                        optics,
-                        pbr::Job::Render { output, channel },
-                    )?;
-                } else {
-                    let angle = crate::View::from_str(view, false).map_err(anyhow::Error::msg)?;
-                    let lighting = light.unwrap_or(glam::Vec3::new(-0.55, 0.74, 0.5));
-                    let hit = self
-                        .preview
-                        .save(&model, angle, output, frame, lighting, *clay)?;
-                    report["preview_cache_hit"] = json!(hit);
-                }
+                report["pbr"] = pbr::run(
+                    model.input(),
+                    &mut self.gpu,
+                    camera,
+                    view,
+                    optics,
+                    pbr::Job::Render {
+                        output,
+                        channel: *channel,
+                    },
+                )?;
                 report["render"] = json!(output);
             }
             _ => unreachable!(),
         }
         if let Some(p) = &cli.preview {
-            self.preview.save(
-                &model,
-                crate::View::Sheet,
-                p,
-                model.frame,
-                glam::Vec3::new(-0.55, 0.74, 0.5),
-                false,
-            )?;
+            pbr::sheet(model.input(), &mut self.gpu, p)?;
             report["preview"] = json!(p);
         }
         if cli.cache_info {

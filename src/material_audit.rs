@@ -11,7 +11,7 @@ use std::{
 pub struct AuditOptions {
     #[arg(long, default_value_t = 12.)]
     pub max_anisotropy: f64,
-    #[arg(long, default_value_t = 2.)]
+    #[arg(long, default_value_t = uv::MAX_DENSITY_RATIO)]
     pub max_density_ratio: f64,
     #[arg(long)]
     pub target_texels_mm: Option<f64>,

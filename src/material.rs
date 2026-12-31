@@ -17,10 +17,19 @@ pub struct Tile {
     pub sheen: f32,
     pub sheen_roughness: f32,
     pub anisotropy: f32,
+    pub fiber: Option<Fiber>,
     pub specular: f32,
     pub tile_mm: Vec2,
     pub specular_map: Vec<u8>,
     pub height: Vec<f32>,
+}
+
+#[derive(Deserialize, serde::Serialize, Clone, Copy)]
+#[serde(deny_unknown_fields)]
+pub struct Fiber {
+    pub secondary: f32,
+    pub backlight: f32,
+    pub shift_deg: f32,
 }
 
 #[derive(Deserialize)]
@@ -31,6 +40,7 @@ struct Finish {
     sheen: f32,
     sheen_roughness: f32,
     anisotropy: f32,
+    fiber: Option<Fiber>,
     specular: f32,
 }
 impl Default for Finish {
@@ -41,6 +51,7 @@ impl Default for Finish {
             sheen: 0.,
             sheen_roughness: 0.5,
             anisotropy: 0.,
+            fiber: None,
             specular: 1.,
         }
     }
@@ -312,6 +323,15 @@ impl Recipe {
         let f = &self.finish;
         let n = self.size;
         let w = self.wear;
+        if let Some(fiber) = f.fiber {
+            ensure!(
+                (0.0..=1.).contains(&fiber.secondary)
+                    && (0.0..=1.).contains(&fiber.backlight)
+                    && (-45.0..=45.).contains(&fiber.shift_deg)
+                    && f.metallic == 0.,
+                "fiber requires secondary and backlight in 0..1, shift_deg in -45..45 and zero metallic"
+            );
+        }
         ensure!(
             n.is_power_of_two()
                 && (16..=2048).contains(&n)
@@ -439,6 +459,7 @@ pub(crate) fn bake_recipe(path: &Path, r: Recipe) -> Result<Bake> {
         sheen: f.sheen,
         sheen_roughness: f.sheen_roughness,
         anisotropy: f.anisotropy,
+        fiber: f.fiber,
         specular: if varying { 1. } else { f.specular },
         ..Default::default()
     };

@@ -190,8 +190,8 @@ mod tests {
     fn self_occlusion_excludes_origin_and_back_hemisphere() {
         let mut m = plane(0., 1.);
         m.append(&plane(1., 100.));
-        let (legacy, r) = tint("panel", &m, Wear::default(), 1., None, None).unwrap();
-        assert_eq!(legacy.colors, m.colors);
+        let (plain, r) = tint("panel", &m, Wear::default(), 1., None, None).unwrap();
+        assert_eq!(plain.colors, m.colors);
         assert_eq!(r["rays"], 0);
         let w = Wear {
             ao: 1.,

@@ -43,6 +43,9 @@ pub struct Suite {
     version: u32,
     checks: Vec<Check>,
     #[serde(default)]
+    openings: Vec<crate::quality::Opening>,
+    contacts: Option<crate::relations::Relations>,
+    #[serde(default)]
     pub only: Vec<String>,
     lighting: Option<PathBuf>,
     layout: Option<PathBuf>,
@@ -140,6 +143,22 @@ impl Suite {
                 "choose a fresh review output directory"
             );
         }
+        let mut openings = BTreeMap::new();
+        for opening in &self.openings {
+            ensure!(
+                openings
+                    .insert(&opening.name, opening.evaluate(&model.parts)?)
+                    .is_none(),
+                "duplicate opening {}",
+                opening.name
+            );
+        }
+        let contacts = self
+            .contacts
+            .as_ref()
+            .map(|c| c.evaluate(&model.parts))
+            .transpose()?;
+        let topology = crate::probe::audit(&model.parts);
         let mut checks = BTreeMap::new();
         let selection = crate::scene::canonical_patterns(&self.only);
         let selected = blake3::hash(&serde_json::to_vec(&selection)?)
@@ -170,12 +189,12 @@ impl Suite {
                 lighting: check.lighting.clone().or_else(|| self.lighting.clone()),
                 layout: self.layout.clone(),
                 size: self.size,
-                shadow_size: self.shadow_size,
+                shadow_size: Some(self.shadow_size.unwrap_or(pbr::REVIEW_SHADOW_SIZE)),
                 shadow_mode: mode,
             };
             let passes = out.map(|d| d.join(&check.name));
             let mut appearance = pbr::run(
-                model,
+                model.input(),
                 pool,
                 &camera,
                 &check.view,
@@ -213,7 +232,11 @@ impl Suite {
             appearance.as_object_mut().unwrap().remove("render");
             meta.as_object_mut().unwrap().remove("surfaces");
             frames.insert(&check.name, meta);
-            checks.insert(&check.name,json!({"scope":scope_id,"intentional_material":check.intentional_material,"settings":scope,"appearance":appearance,"region":resolved,"rules":check.rules}));
+            let prior = previous
+                .as_ref()
+                .map_or(&Value::Null, |r| &r["checks"][&check.name]["appearance"]);
+            let rules = crate::quality::limits(&check.rules, &self.rules, prior);
+            checks.insert(&check.name,json!({"scope":scope_id,"intentional_material":check.intentional_material,"settings":scope,"appearance":appearance,"region":resolved,"rules":rules}));
         }
         let mut report = json!({"version":1,"checks":checks,"rules":self.rules,"renders":frames,"surfaces":surfaces,"material_revision":material_revision,"artifacts":artifacts});
         let scores = regression::evaluate(&report, previous.as_ref(), &self.rules)?;
@@ -221,6 +244,42 @@ impl Suite {
             .as_object_mut()
             .unwrap()
             .extend(scores.as_object().unwrap().clone());
+        let violations = report["violations"]
+            .as_array_mut()
+            .context("missing review violations")?;
+        for (name, opening) in &openings {
+            if opening["passed"] != true {
+                violations.push(json!({"check":name,"metric":"opening","location":{"object":opening["object"],"world_mm":opening["nearest_mm"]}}));
+            }
+        }
+        if let Some(suite) = &contacts {
+            for check in suite["checks"]
+                .as_array()
+                .context("missing contact checks")?
+            {
+                if check["passed"] != true {
+                    let worst = &check["worst"];
+                    violations.push(json!({"check":check["name"],"metric":"contact","missing":check["missing"],"location":{"object":worst["object"],"world_mm":worst["point_mm"],"target":worst["against"]}}));
+                }
+            }
+        }
+        for field in [
+            "nonmanifold_edges",
+            "inverted_objects",
+            "inconsistent_edges",
+            "degenerate_faces",
+        ] {
+            if topology[field] != 0 {
+                violations
+                    .push(json!({"check":"topology","metric":field,"current":topology[field]}));
+            }
+        }
+        if !violations.is_empty() {
+            report["passed"] = json!(false);
+        }
+        report["openings"] = json!(openings);
+        report["contacts"] = json!(contacts);
+        report["topology"] = topology;
         Ok(report)
     }
 }

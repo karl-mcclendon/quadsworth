@@ -2,6 +2,27 @@
 
 Quadsworth is a general-purpose 3D modeling CLI.
 
+## Behavior and data upgrades
+
+- New behavior replaces old behavior. Remove superseded code in the same
+  change. Do not add compatibility flags, legacy aliases, fallback paths,
+  or replay modes to preserve previous results.
+- Read and write only the current format in normal operation. Reject
+  unsupported formats with a clear error. Never silently upgrade a file
+  on load or infer an old format after parsing fails.
+- Version the data format only when its structure or interpretation changes.
+  Model edits and changes to rendering or simulation alone do not require
+  a format bump.
+- Keep all data upgrades in `src/migrations.rs`. Create it when the first
+  upgrade is needed. Keep old schemas, conversion steps, dispatch, and
+  migration tests together in that file. Run upgrades explicitly and
+  validate the result with the current reader before replacing any data.
+- Write one forward step per format change. Chain steps in version order.
+  Once active assets have moved forward, delete obsolete steps and their
+  tests. Removing them must require no edits to normal readers or tools.
+
+## Modeling and verification
+
 - Keep all subject-specific geometry, proportions, names, landmarks,
   materials, cameras and artistic choices in assets and editable recipes.
 - Never hardcode a subject into Rust, shaders, CLI commands or defaults.

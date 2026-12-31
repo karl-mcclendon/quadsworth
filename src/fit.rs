@@ -7,6 +7,10 @@ use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+fn transition_width() -> f32 {
+    1.
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fit {
@@ -16,10 +20,10 @@ pub struct Fit {
     profile: Vec<(f32, f32)>,
     lower_profile: Option<Vec<(f32, f32)>>,
     blend: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    transition_mm: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    seat_offset_mm: Option<f32>,
+    #[serde(default = "transition_width")]
+    transition_mm: f32,
+    #[serde(default)]
+    seat_offset_mm: f32,
     #[serde(default)]
     relax: u16,
     border: Option<Border>,
@@ -169,8 +173,8 @@ impl Fit {
             self.object != self.target && self.blend > 0. && self.outline.len() >= 3,
             "expected a closed contour and positive blend"
         );
-        let transition = self.transition_mm.unwrap_or(1.);
-        let seat = self.seat_offset_mm.unwrap_or(-0.02 * transition);
+        let transition = self.transition_mm;
+        let seat = self.seat_offset_mm;
         ensure!(
             self.blend.is_finite()
                 && transition.is_finite()
@@ -442,8 +446,8 @@ mod tests {
             "outline":[[-s,-s],[-s,s],[s,s],[s,-s]],"profile":[[0,0],[scale,scale]],"blend":blend*scale}),
         )?;
         if let Some((transition, offset)) = distances {
-            spec.transition_mm = Some(transition);
-            spec.seat_offset_mm = Some(offset);
+            spec.transition_mm = transition;
+            spec.seat_offset_mm = offset;
         }
         spec.run(&mut parts)?;
         Ok(parts.remove("body").unwrap())
@@ -451,12 +455,12 @@ mod tests {
 
     #[test]
     fn narrow_blend_and_seat_scale_with_recipe() -> Result<()> {
-        let legacy = cut(1., 0.1, None)?;
-        let explicit = cut(1., 0.1, Some((1., -0.02)))?;
-        assert_eq!(legacy.p, explicit.p);
+        let recessed = cut(1., 0.1, Some((1., -0.02)))?;
+        let default = cut(1., 0.1, None)?;
         let flush = cut(1., 0.1, Some((1., 0.)))?;
+        assert_eq!(default.p, flush.p);
         let mut count = 0;
-        for (a, b) in legacy.p.iter().zip(&flush.p) {
+        for (a, b) in recessed.p.iter().zip(&flush.p) {
             if a != b {
                 count += 1;
                 assert!((b.z - a.z - 0.02).abs() < 0.00001);
@@ -465,9 +469,9 @@ mod tests {
         }
         assert!(count > 0);
         let scaled = cut(0.5, 0.1, Some((0.5, -0.01)))?;
-        assert_eq!(legacy.f, scaled.f);
+        assert_eq!(recessed.f, scaled.f);
         assert!(
-            legacy
+            recessed
                 .p
                 .iter()
                 .zip(&scaled.p)

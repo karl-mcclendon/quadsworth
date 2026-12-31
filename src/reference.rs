@@ -356,12 +356,7 @@ impl Compare {
                 } else {
                     &data["comparison"]
                 };
-                if prev["scope"] != scope {
-                    let legacy = blake3::hash(&serde_json::to_vec(&(label, r, self.region, only))?)
-                        .to_hex()
-                        .to_string();
-                    ensure!(prev["scope"] == legacy, "baseline mismatch for {label}");
-                }
+                ensure!(prev["scope"] == scope, "baseline mismatch for {label}");
                 Some(prev)
             } else {
                 None

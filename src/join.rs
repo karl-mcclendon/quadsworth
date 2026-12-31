@@ -14,23 +14,13 @@ pub struct Join {
     pub blend: f32,
     #[arg(
         long,
-        help = "Use a C2-continuous smooth minimum across the blend band"
-    )]
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub c2: bool,
-    #[arg(
-        long,
         help = "Blend width in mm at the center of the transition region"
     )]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_blend: Option<f32>,
-    #[arg(
-        long,
-        default_value_t = 0,
-        help = "Biharmonic fairing passes within the blend band"
-    )]
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub fair: u16,
+    #[arg(long, help = "Fairing passes within a positive blend band (default 4)")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fair: Option<u16>,
     #[arg(long, help = "Maximum fairing displacement in mm, default one cell")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_shift: Option<f32>,
@@ -42,13 +32,6 @@ pub struct Join {
     pub radii: Option<Vec3>,
     #[arg(required=true,num_args=2..)]
     pub objects: Vec<String>,
-}
-
-fn is_false(x: &bool) -> bool {
-    !*x
-}
-fn is_zero(x: &u16) -> bool {
-    *x == 0
 }
 
 #[derive(Copy, Clone)]
@@ -66,23 +49,17 @@ impl Sample {
             mask: 0.,
         }
     }
-    fn combine(self, b: Self, k: f32, c2: f32) -> (Self, f32) {
+    fn combine(self, b: Self, k: f32) -> (Self, f32) {
         if b.d >= self.d + k {
             return (self, 0.);
         }
         if self.d >= b.d + k {
             return (b, 1.);
         }
-        let mut t = 0.5 + 0.5 * (self.d - b.d) / k;
-        let mut d = self.d + (b.d - self.d) * t - k * t * (1. - t);
-        if c2 > 0. {
-            let h = 1. - (self.d - b.d).abs() / k;
-            let cubic = self.d.min(b.d) - k * h * h * h / 6.;
-            let weight = 0.5 * h * h;
-            let influence = if self.d <= b.d { weight } else { 1. - weight };
-            d += (cubic - d) * c2;
-            t += (influence - t) * c2;
-        }
+        let h = 1. - (self.d - b.d).abs() / k;
+        let d = self.d.min(b.d) - k * h * h * h / 6.;
+        let weight = 0.5 * h * h;
+        let t = if self.d <= b.d { weight } else { 1. - weight };
         (
             Self {
                 d,
@@ -275,8 +252,7 @@ impl Grid {
                     enclosed = true;
                     -distance
                 };
-                let influence = if (op.c2 || op.local_blend.is_some())
-                    && (self.data[i].d - s.d).abs() < max_k
+                let influence = if op.local_blend.is_some() && (self.data[i].d - s.d).abs() < max_k
                 {
                     let p = Vec3::new((i % nx) as f32, (row % ny) as f32, (row / ny) as f32);
                     op.influence(self.origin + p * self.cell)
@@ -284,8 +260,7 @@ impl Grid {
                     0.
                 };
                 let width = k + (local - k) * influence;
-                let (sample, t) =
-                    self.data[i].combine(s, width, if op.c2 { influence } else { 0. });
+                let (sample, t) = self.data[i].combine(s, width);
                 self.data[i] = sample;
                 if let Some(seam) = self.seam.get_mut(i) {
                     let old = (*seam as f32) * (1. - t);
@@ -422,7 +397,7 @@ impl Grid {
                     m.p.push(self.origin + (cell + pos / count) * self.cell);
                     m.colors.push((color / count).clamp(Vec3::ZERO, Vec3::ONE));
                     m.mask.push((mask / count).clamp(0., 1.));
-                    if op.fair > 0 {
+                    if op.passes() > 0 {
                         weights.push(weight / (255. * count));
                     }
                     for axis in 0..3 {
@@ -447,7 +422,7 @@ impl Grid {
             }
         }
         relax(&mut m);
-        if op.fair > 0 {
+        if op.passes() > 0 {
             op.fair_seam(&mut m, weights)?;
         }
         m.check()?;
@@ -502,6 +477,10 @@ fn connected(mesh: &Mesh) -> Result<()> {
 }
 
 impl Join {
+    fn passes(&self) -> u16 {
+        self.fair.unwrap_or(if self.blend > 0. { 4 } else { 0 })
+    }
+
     fn influence(&self, p: Vec3) -> f32 {
         let (Some(c), Some(r)) = (self.center, self.radii) else {
             return 1.;
@@ -533,7 +512,7 @@ impl Join {
         let mut points = m.p.clone();
         let mut curvature = vec![Vec3::ZERO; points.len()];
         let mut change = curvature.clone();
-        for _ in 0..self.fair {
+        for _ in 0..self.passes() {
             laplacian(&points, &mut curvature);
             laplacian(&curvature, &mut change);
             for (i, p) in points.iter_mut().enumerate() {
@@ -560,13 +539,13 @@ impl Join {
             "output name already exists"
         );
         ensure!(
-            !(self.c2 || self.fair > 0) || self.blend > 0.,
+            self.passes() == 0 || self.blend > 0.,
             "transition controls require a positive blend"
         );
-        ensure!(self.fair <= 512, "fair must be in 0..=512");
+        ensure!(self.passes() <= 512, "fair must be in 0..=512");
         if let Some(limit) = self.max_shift {
             ensure!(
-                self.fair > 0 && limit.is_finite() && limit > 0.,
+                self.passes() > 0 && limit.is_finite() && limit > 0.,
                 "max_shift requires fair and a positive finite distance"
             );
         }
@@ -578,12 +557,12 @@ impl Join {
         }
         if self.center.is_some() || self.radii.is_some() || self.local_blend.is_some() {
             ensure!(
-                (self.c2 || self.fair > 0 || self.local_blend.is_some())
+                (self.passes() > 0 || self.local_blend.is_some())
                     && self.center.is_some_and(Vec3::is_finite)
                     && self
                         .radii
                         .is_some_and(|r| r.is_finite() && r.min_element() > 0.),
-                "transition region requires c2, fair or local_blend, a finite center and positive radii"
+                "transition region requires fair or local_blend, a finite center and positive radii"
             );
         }
         let mut seen = BTreeSet::new();
@@ -629,7 +608,7 @@ impl Join {
             origin,
             dims,
             data: vec![Sample::empty(2. * max_k + 4.); count],
-            seam: if self.fair > 0 {
+            seam: if self.passes() > 0 {
                 vec![0; count]
             } else {
                 Vec::new()
@@ -674,9 +653,8 @@ mod tests {
             objects: vec!["a".into(), "b".into()],
             cell: 0.4,
             blend: 2.,
-            c2: false,
             local_blend: None,
-            fair: 0,
+            fair: Some(0),
             max_shift: None,
             center: None,
             radii: None,
@@ -724,18 +702,17 @@ mod tests {
     }
     #[test]
     fn smooth_minimum_matches_curvature_at_band_edges() {
-        let value = |d, c2| Sample::empty(0.).combine(Sample::empty(d), 1., c2).0.d;
-        let second = |x: f32, c2: f32| {
+        let value = |d| Sample::empty(0.).combine(Sample::empty(d), 1.).0.d;
+        let second = |x: f32| {
             let h = 0.01;
-            (value(x + h, c2) - 2. * value(x, c2) + value(x - h, c2)) / (h * h)
+            (value(x + h) - 2. * value(x) + value(x - h)) / (h * h)
         };
-        assert!((value(0., 1.) + 1. / 6.).abs() < 1e-6);
+        assert!((value(0.) + 1. / 6.).abs() < 1e-6);
         for edge in [-1., 1.] {
-            assert!(second(edge, 1.).abs() < 0.01);
-            assert!(second(edge, 0.).abs() > 0.2);
-            assert_eq!(value(edge * 2., 1.), value(edge * 2., 0.));
+            assert!(second(edge).abs() < 0.01);
+            assert_eq!(value(edge * 2.), (edge * 2.).min(0.));
         }
-        assert!((second(-0.01, 1.) - second(0.01, 1.)).abs() < 0.002);
+        assert!((second(-0.01) - second(0.01)).abs() < 0.002);
     }
 
     #[test]
@@ -743,11 +720,10 @@ mod tests {
         let mut raw = pair(3.);
         let mut refined = raw.clone();
         let mut op = join();
-        op.c2 = true;
+        op.run(&mut raw).unwrap();
         op.center = Some(Vec3::Y * 4.);
         op.radii = Some(Vec3::splat(4.));
-        op.run(&mut raw).unwrap();
-        op.fair = 12;
+        op.fair = Some(12);
         op.max_shift = Some(0.03);
         op.run(&mut refined).unwrap();
         let before = &raw["body"];
@@ -807,20 +783,23 @@ mod tests {
     }
 
     #[test]
-    fn transition_options_are_opt_in_and_atomic() {
-        let legacy = serde_json::json!({"name":"body","objects":["a","b"],"cell":0.5,"blend":2.});
-        let mut op: Join = serde_json::from_value(legacy.clone()).unwrap();
-        assert_eq!(serde_json::to_value(&op).unwrap(), legacy);
+    fn transition_defaults_and_invalid_options_are_atomic() {
+        let recipe = serde_json::json!({"name":"body","objects":["a","b"],"cell":0.5,"blend":2.});
+        let mut op: Join = serde_json::from_value(recipe).unwrap();
+        assert_eq!(op.passes(), 4);
+        op.blend = 0.;
+        assert_eq!(op.passes(), 0);
+        op.blend = 2.;
+        op.fair = Some(0);
         let mut objects = pair(3.);
         op.center = Some(Vec3::ZERO);
-        op.c2 = true;
         assert!(op.run(&mut objects).is_err());
         op.radii = Some(Vec3::ZERO);
         assert!(op.run(&mut objects).is_err());
         op.radii = Some(Vec3::ONE);
         op.max_shift = Some(1.);
         assert!(op.run(&mut objects).is_err());
-        op.fair = 1;
+        op.fair = Some(1);
         op.max_shift = Some(-1.);
         assert!(op.run(&mut objects).is_err());
         assert_eq!(objects.len(), 2);

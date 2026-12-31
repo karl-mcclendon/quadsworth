@@ -98,6 +98,12 @@ fn checks(report: &Value) -> Result<&Map<String, Value>> {
         report["version"].as_u64() == Some(1),
         "unsupported review version"
     );
+    ensure!(
+        report["material_revision"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("v2:") && r.len() > 3),
+        "missing or unsupported material revision, regenerate the review"
+    );
     let checks = report["checks"]
         .as_object()
         .context("missing review checks")?;
@@ -106,6 +112,16 @@ fn checks(report: &Value) -> Result<&Map<String, Value>> {
         ensure!(
             !name.trim().is_empty() && !check["scope"].is_null() && check["appearance"].is_object(),
             "invalid review check {name:?}"
+        );
+        ensure!(
+            [
+                &report["renders"][name]["geometry_revision"],
+                &check["appearance"]["controls"]["geometry"],
+                &check["appearance"]["controls"]["shadow"]
+            ]
+            .iter()
+            .all(|field| field.as_str().is_some_and(|s| !s.is_empty())),
+            "missing geometry or shadow evidence for {name:?}, regenerate the review"
         );
     }
     Ok(checks)
@@ -216,23 +232,15 @@ fn location(check: &Value, metric: &str, source: &str) -> Option<Value> {
         .and_then(|s| s.split_once(".regions."))
         .and_then(|(_, s)| s.split('.').next()?.parse::<usize>().ok())
         .unwrap_or(0);
-    let kind = group(metric).map(|kind| {
-        if kind == "albedo" && check["appearance"]["ranked"][kind].is_null() {
-            "detail"
-        } else {
-            kind
-        }
-    });
+    let kind = group(metric);
     if let Some(kind) = kind
         && let Some(hit) = check["appearance"]["ranked"][kind]["regions"].get(rank)
     {
         let point = &hit["sample"];
-        return Some(
-            json!({"source":source,"kind":kind,"object":hit.get("object").unwrap_or(&point["object"]),
+        return Some(json!({"source":source,"kind":kind,"object":hit["object"],
             "local_rms":hit["local_rms"],"peak_px":hit["peak_px"],"peak":hit["peak"],"bounds_px":hit["bounds_px"],
             "world_mm":point["world_mm"],"normal":point["normal"],"material":point["material"],
-            "suggested_view":suggested(&point["normal"])}),
-        );
+            "suggested_view":suggested(&point["normal"])}));
     }
     let region = &check["region"];
     region.is_object().then(|| {
@@ -320,19 +328,9 @@ impl Report {
             &current["material_revision"],
             &baseline["material_revision"],
         );
-        let changed = revisions
-            .0
-            .as_str()
-            .zip(revisions.1.as_str())
-            .filter(|(a, b)| a.starts_with("v2:") == b.starts_with("v2:"))
-            .map(|(x, y)| x != y);
+        let changed = revisions.0 != revisions.1;
         let intent = check["intentional_material"] == true;
-        let stable = |key: &str| {
-            a["controls"][key]
-                .as_str()
-                .zip(b["controls"][key].as_str())
-                .map(|(x, y)| x == y)
-        };
+        let stable = |key: &str| a["controls"][key] == b["controls"][key];
         let mut evidence = BTreeMap::new();
         let mut added = Vec::new();
         let mut missing = Vec::new();
@@ -380,18 +378,12 @@ impl Report {
         let stable_geometry = stable("geometry");
         let stable_shadow = stable("shadow");
         let same_mesh = current["renders"][name]["geometry_revision"]
-            .as_str()
-            .zip(baseline["renders"][name]["geometry_revision"].as_str())
-            .map(|(a, b)| a == b);
-        let same_controls = stable_geometry == Some(true) && stable_shadow == Some(true);
+            == baseline["renders"][name]["geometry_revision"];
         let detail_attribution = if unusable || !missing.is_empty() {
             "ambiguous"
         } else if added.is_empty() {
             "no_increase"
-        } else if intent
-            && changed == Some(true)
-            && (same_mesh == Some(true) || (same_mesh.is_none() && same_controls))
-        {
+        } else if intent && changed && same_mesh {
             "intended_material"
         } else {
             "ambiguous"
@@ -400,10 +392,7 @@ impl Report {
             "ambiguous"
         } else if failed || !risks.is_empty() {
             "artifact_risk"
-        } else if !missing.is_empty()
-            || stable_geometry != Some(true)
-            || stable_shadow != Some(true)
-        {
+        } else if !missing.is_empty() || !stable_geometry || !stable_shadow {
             "ambiguous"
         } else if detail_attribution == "intended_material" {
             "expected_detail"
@@ -527,7 +516,7 @@ impl Report {
             "passed":self.unusable.is_empty() && self.violations.is_empty(),"regressions":self.regressions,
             "improvements":self.improvements,"deltas":self.deltas,"violations":self.violations,
             "deferred":self.deferred,"unusable":self.unusable,"unavailable":self.unavailable,
-            "method":"Signed deltas in native units. Ranked by absolute delta divided by the larger absolute reading. Only explicit limits and unusable samples affect pass status. Locations use the top-ranked associated signal block or the selected region."})
+            "method":"Signed deltas in native units. Ranked by absolute delta divided by the larger absolute reading. Pass status includes active limits, unusable samples and geometry checks. Locations use the top-ranked associated signal block or the selected region."})
     }
 }
 
@@ -570,8 +559,8 @@ mod tests {
     use super::*;
 
     fn review(error: f64, visible: u32) -> Value {
-        json!({"version":1,"checks":{"shot":{"scope":"s","region":{"object":"foil","center":[1,2,3],"normal":[0,1,0],"radius_mm":10},
-            "appearance":{"coverage":{"surface_px":visible},"motion":{"compensated_rms":error},
+        json!({"version":1,"material_revision":"v2:fixture","renders":{"shot":{"geometry_revision":"a"}},"checks":{"shot":{"scope":"s","region":{"object":"foil","center":[1,2,3],"normal":[0,1,0],"radius_mm":10},
+            "appearance":{"controls":{"geometry":"a","shadow":"b"},"coverage":{"surface_px":visible},"motion":{"compensated_rms":error},
                 "variation":{"normal":error},"ranked":{"motion":{"regions":[{"object":"edge","peak_px":[7,11],"sample":{"normal":[1,0,0],"world_mm":[2,4,6]}}]}}}
         }}})
     }
@@ -700,18 +689,26 @@ mod tests {
             f.normal[42][3] = 0;
         }
         let appearance = analyze(&f, &f, &["tile".into()], 2).unwrap();
-        json!({"version":1,"material_revision":revision,
+        json!({"version":1,"material_revision":format!("v2:{revision}"),"renders":{"tile":{"geometry_revision":"a"}},
             "checks":{"tile":{"scope":"s","intentional_material":intent, "appearance":appearance}}})
     }
 
     #[test]
-    fn legacy_and_portable_revisions_are_incomparable() {
-        let old = surface("legacy", false);
-        let now = surface("v2:portable", true);
-        let report = evaluate(&now, Some(&old), &[]).unwrap();
-        let result = &report["material_changes"]["tile"];
-        assert!(result["material_revision"]["changed"].is_null());
-        assert_ne!(result["classification"], "expected_detail");
+    fn incomplete_evidence_requires_a_new_baseline() {
+        let now = surface("pattern", true);
+        for path in [
+            "/material_revision",
+            "/renders/tile/geometry_revision",
+            "/checks/tile/appearance/controls/geometry",
+            "/checks/tile/appearance/controls/shadow",
+        ] {
+            let mut prior = surface("flat", false);
+            *prior.pointer_mut(path).unwrap() = Value::Null;
+            assert!(evaluate(&now, Some(&prior), &[]).is_err());
+        }
+        let mut prior = surface("flat", false);
+        prior["material_revision"] = json!("flat");
+        assert!(evaluate(&now, Some(&prior), &[]).is_err());
     }
     #[test]
     fn expected_detail_requires_intent_and_measurements() {
@@ -732,26 +729,13 @@ mod tests {
             material["evidence"]["variation.roughness"]["location"]["peak_px"],
             json!([2, 4])
         );
-        assert_eq!(material["material_revision"]["baseline"], "flat");
-        let mut legacy = base.clone();
-        let prior = &mut legacy["checks"]["tile"]["appearance"];
-        prior.as_object_mut().unwrap().remove("controls");
-        prior["variation"]
-            .as_object_mut()
-            .unwrap()
-            .remove("roughness");
-        let result = evaluate(&now, Some(&legacy), &[]).unwrap();
-        assert_eq!(result["passed"], true);
-        assert_eq!(
-            result["material_changes"]["tile"]["classification"],
-            "ambiguous"
-        );
+        assert_eq!(material["material_revision"]["baseline"], "v2:flat");
         for key in ["geometry", "shadow"] {
             let mut mixed = now.clone();
             mixed["checks"]["tile"]["appearance"]["controls"][key] = json!("changed");
             assert_eq!(classify(&mixed, &base)["classification"], "ambiguous");
         }
-        now["material_revision"] = json!("flat");
+        now["material_revision"] = json!("v2:flat");
         assert_eq!(classify(&now, &base)["classification"], "ambiguous");
     }
 

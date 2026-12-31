@@ -25,6 +25,8 @@ pub struct Pattern {
     solver: serde_json::Map<String, Value>,
     #[serde(default)]
     pub(crate) subdivide: usize,
+    #[serde(default = "crate::collider::Smoothing::default_relaxation")]
+    contact_relaxation: Option<crate::collider::Smoothing>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -272,6 +274,9 @@ impl Pattern {
             !self.name.is_empty() && !self.panels.is_empty() && self.subdivide <= 3,
             "invalid name, panel count or subdivision level"
         );
+        if let Some(settings) = &self.contact_relaxation {
+            settings.validate()?;
+        }
         for key in self.solver.keys() {
             ensure!(
                 matches!(
@@ -437,6 +442,10 @@ impl Pattern {
                 let initial = y.clone();
                 for _ in 0..3 {
                     env.project(&mut y, &initial, &w, &radii, 0.);
+                }
+                if let Some(settings) = &self.contact_relaxation {
+                    report["contact_relaxation"] =
+                        settings.relax(&mesh, &mut y, &w, &env, &radii)?;
                 }
                 for (p, q) in mesh.p.iter_mut().zip(&y) {
                     *p = q.as_vec3();
@@ -696,6 +705,27 @@ mod tests {
             }
             assert!(p.layout().is_err(), "{case}");
         }
+    }
+
+    #[test]
+    fn relaxation_is_automatic_only_where_applicable() {
+        let mut p = canopy();
+        assert!(p.contact_relaxation.is_some());
+        assert!(p.layout().is_ok());
+        p.subdivide = 0;
+        assert!(p.layout().is_ok());
+        p.subdivide = 1;
+        p.obstacles.clear();
+        assert!(p.layout().is_ok());
+        p.contact_relaxation = None;
+        let encoded = serde_json::to_value(&p).unwrap();
+        assert_eq!(encoded.get("contact_relaxation"), Some(&Value::Null));
+        assert!(
+            serde_json::from_value::<Pattern>(encoded)
+                .unwrap()
+                .contact_relaxation
+                .is_none()
+        );
     }
 
     #[test]

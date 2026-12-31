@@ -31,17 +31,22 @@ Keep the Pages environment limited to `main` and HTTPS enforced. The CNAME for
 GitHub Pages verification TXT record for this subdomain. Keep asset links
 relative.
 
+Run `python3 scripts/prepare-website.py` before serving the site and
+after changes to the shared viewer. It copies the same renderer, Three.js
+bundle and license used by the local viewer into the static site.
 Preview with `python3 -m http.server 8000 --bind 127.0.0.1 --directory website`.
-Verify the four build stages, rotation, display modes, downloads and the
-static preview with JavaScript disabled. The viewer reads Quadsworth's
-per-part GLB export and follows the order of the example recipe.
-If parts change, check stage boundaries in `website/viewer.js` and totals
-in `website/index.html`. Refresh the assets from the repository root
-after building the release CLI and adding it to PATH.
+Run `python3 scripts/check-website.py` and `node scripts/check-studio.mjs`.
+Check the setup prompt, detail panels, rotation, display modes, full-body
+view and model download on desktop and mobile. With JavaScript disabled,
+the portrait and selectable prompt should remain visible.
 
-```sh
-work=$(mktemp -d)
-quadsworth compose "$work/rocket.qw" examples/rocket.json
-quadsworth export "$work/rocket.qw" website/rocket.glb
-cp examples/rocket.json examples/rocket.png website/
-```
+The interactive viewer loads the full, self-contained GLB on demand.
+Use `gzip -n -c model.glb > website/brick.glb.gz` on the approved export.
+Keep the editable source, reference images and working files private.
+Verify both camera projections and all five display modes against the local
+viewer. Check the displayed download size when replacing the asset.
+
+Capture `brick-studio.webp` from the default website portrait in Studio mode
+on a square transparent canvas. Refresh it when the GLB, lighting or camera
+changes. Reload and click without dragging. The framing and shading should
+stay consistent as the live model replaces the image.

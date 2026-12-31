@@ -1,3 +1,4 @@
+import gzip
 import os
 import re
 import subprocess
@@ -17,7 +18,7 @@ allowed = set("""
 .github/ISSUE_TEMPLATE/bug_report.yml .github/ISSUE_TEMPLATE/feature_request.yml
 .github/FUNDING.yml .github/pull_request_template.md .github/workflows/ci.yml
 .gitignore AGENTS.md CONTRIBUTING.md Cargo.lock Cargo.toml LICENSE LICENSING.md
-Makefile README.md SECURITY.md build.rs dev docs/PUBLISHING.md
+Makefile README.md SECURITY.md build.rs dev docs/PUBLISHING.md docs/assembly.md docs/relations.md docs/shell.md docs/route.md
 examples/canopy.json examples/review.json
 examples/lighting/low-key.json examples/lighting/overcast.json examples/lighting/studio.json
 examples/materials/brushed-brass.json examples/materials/ribbed-knit.json
@@ -25,10 +26,12 @@ examples/materials/stretch-fabric.json examples/materials/worn-leather.json
 examples/materials/woven-nylon.json
 examples/materials.json examples/profile.json examples/profile.png
 examples/rocket.json examples/rocket.mjs examples/rocket.png
-scripts/check-public-source.py tools/recipe.mjs
-.github/workflows/pages.yml website/LICENSE website/icon.svg website/mesh.svg
-website/index.html website/site.css website/viewer.js website/rocket.json
-website/rocket.glb website/rocket.png
+scripts/check-public-source.py tools/recipe.mjs scripts/bundle-viewer.mjs
+src/viewer/three.js.gz src/viewer/THREE-LICENSE src/viewer/index.html
+src/viewer/viewer.js src/viewer/studio.js src/viewer/viewer.css
+.github/workflows/pages.yml website/LICENSE website/icon.svg scripts/check-website.py scripts/prepare-website.py scripts/check-studio.mjs
+website/index.html website/site.css website/viewer.js website/brick.glb.gz
+website/brick-studio.webp website/hero.webp website/hip.webp website/glove.webp
 """.split())
 suspect = re.compile(
     rb"/(?:Users|home|Volumes|private/var/folders)/[a-z0-9_.-]|[a-z]:\\Users\\"
@@ -47,7 +50,8 @@ for entry in git("ls-files", "-s", "-z").split(b"\0"):
         sys.exit(f"Unexpected file mode or merge conflict in {name!r}")
     if name not in allowed and not re.fullmatch(r"(src|tests)/[a-zA-Z0-9_/-]+\.(rs|wgsl)", name):
         sys.exit(f"Review unexpected file {name!r}")
-    if suspect.search(git("cat-file", "blob", oid)):
+    blob = git("cat-file", "blob", oid)
+    if suspect.search(gzip.decompress(blob) if name.endswith(".gz") else blob):
         sys.exit(f"Review possible personal path or credential in {name!r}")
     seen.add(name)
     if sys.argv[1:]:

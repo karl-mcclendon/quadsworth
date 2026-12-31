@@ -44,7 +44,7 @@ fn size(n: usize, steps: usize, closed: bool) -> Result<usize> {
     })
 }
 
-fn indices(i: usize, n: usize, closed: bool) -> [usize; 4] {
+pub(crate) fn indices(i: usize, n: usize, closed: bool) -> [usize; 4] {
     let prev = if i == 0 && !closed {
         0
     } else {
@@ -54,7 +54,7 @@ fn indices(i: usize, n: usize, closed: bool) -> [usize; 4] {
     [prev, i, next(i + 1), next(i + 2)]
 }
 
-fn cubic([a, b, c, d]: [Vec3; 4], t: f32) -> Vec3 {
+pub(crate) fn cubic([a, b, c, d]: [Vec3; 4], t: f32) -> Vec3 {
     let length = b.distance(c);
     let tangent = |u: Vec3, v: Vec3| {
         let x = u.length();
@@ -69,7 +69,7 @@ fn cubic([a, b, c, d]: [Vec3; 4], t: f32) -> Vec3 {
         + t * s * (s * tangent(b - a, c - b) - t * tangent(c - b, d - c))
 }
 
-fn finish(
+pub(crate) fn finish(
     p: Vec<Vec3>,
     columns: usize,
     wrap: bool,

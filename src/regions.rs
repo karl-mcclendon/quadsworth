@@ -41,7 +41,7 @@ fn check(object: &str, radius: f32) -> Result<()> {
     Ok(())
 }
 
-fn topology(mesh: &Mesh) -> Result<String> {
+pub(crate) fn topology(mesh: &Mesh) -> Result<String> {
     ensure!(
         mesh.f
             .iter()

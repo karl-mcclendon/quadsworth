@@ -13,6 +13,8 @@ mod flow;
 #[path = "relax.rs"]
 mod relax;
 
+pub(crate) const MAX_DENSITY_RATIO: f64 = 2.;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Mode {
@@ -44,7 +46,7 @@ pub(crate) struct Mapping {
     pub radius_mm: Option<f32>,
     pub seamless: bool,
     pub density_limit: Option<f64>,
-    pub relax_boundary: bool,
+    pub relax_boundary: Option<bool>,
 }
 
 pub(crate) struct Mapped {
@@ -450,15 +452,22 @@ pub(crate) fn map(
     let adjusted;
     let mut relaxation = None;
     ensure!(
-        !mapping.relax_boundary || mapping.density_limit.is_some(),
-        "relax_boundary requires density_limit"
+        mapping.mode == Mode::Panel
+            || (mapping.relax_boundary.is_none() && mapping.density_limit.is_none()),
+        "density_limit and relax_boundary require panel mapping"
     );
-    if let Some(limit) = mapping.density_limit {
+    if mapping.mode == Mode::Panel {
+        let limit = mapping.density_limit.unwrap_or(MAX_DENSITY_RATIO * 0.99);
         ensure!(
-            mapping.mode == Mode::Panel && limit.is_finite() && limit > 1.,
-            "density_limit requires panel mapping and a finite ratio greater than one"
+            limit.is_finite() && limit > 1.,
+            "density_limit must be a finite ratio greater than one"
         );
-        let (coords, stats) = relax::apply(mesh, panels.unwrap(), limit, mapping.relax_boundary)?;
+        let (coords, stats) = relax::apply(
+            mesh,
+            panels.unwrap(),
+            limit,
+            mapping.relax_boundary.unwrap_or(true),
+        )?;
         adjusted = coords;
         projector.flat = &adjusted;
         relaxation = Some(stats);

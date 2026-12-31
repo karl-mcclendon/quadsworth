@@ -160,7 +160,7 @@ fn exposure() -> f32 {
     1.
 }
 fn shadow_size() -> u32 {
-    2048
+    8192
 }
 fn bias() -> f32 {
     0.28
@@ -290,7 +290,7 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/lighting");
         for file in ["studio.json", "overcast.json", "low-key.json"] {
             let s = Studio::load(Some(&dir.join(file))).unwrap();
-            assert_eq!((s.shadow_size, s.bias, s.normal_bias), (2048, 0.28, 0.32));
+            assert_eq!((s.shadow_size, s.bias, s.normal_bias), (8192, 0.28, 0.32));
             assert!(s.lights.iter().all(|l| l.direction.is_normalized()));
         }
     }

@@ -24,5 +24,7 @@
 !/examples/materials/*.json
 !/examples/profile.json
 !/examples/profile.png
-!/website/rocket.glb
+/website/studio.js
+/website/three.js
+/website/THREE-LICENSE
 *.qref

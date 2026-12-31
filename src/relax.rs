@@ -167,6 +167,15 @@ mod tests {
         assert_eq!(&uv[0][..2], &panel.coords[0][..2]);
         assert_eq!(report["outliers_after"], 0);
         assert_eq!(report["moved_vertices"], 1);
+        let mut panel = panel;
+        panel.coords[0][2] = Vec2::Y * 4.1;
+        let spec: Mapping = serde_json::from_str(r#"{"mode":"panel"}"#).unwrap();
+        let out = map(&mesh, &spec, Some(&panel), Vec2::ONE).unwrap();
+        let adjustment = &out.report["relaxation"];
+        assert_eq!(adjustment["relax_boundary"], true);
+        assert_eq!(adjustment["outliers_after"], 0);
+        assert_eq!(adjustment["moved_vertices"], 1);
+        assert_eq!(out.uv[..2], panel.coords[0][..2]);
     }
     #[test]
     fn sparse_adjustment_is_local_and_keeps_seams_fixed() {
@@ -201,6 +210,7 @@ mod tests {
         };
         let mapping = Mapping {
             mode: Mode::Panel,
+            relax_boundary: Some(false),
             density_limit: Some(1.9),
             ..Default::default()
         };
