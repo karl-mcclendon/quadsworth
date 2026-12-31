@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+if [ -x .local/rust/bin/cargo ]; then
+  export PATH="$PWD/.local/rust/bin:$PATH" CARGO_HOME="$PWD/.local/cargo"
+fi
+exec cargo "$@"

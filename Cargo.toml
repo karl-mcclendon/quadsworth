@@ -1,0 +1,24 @@
+[package]
+name = "quadsworth"
+version = "0.2.0"
+edition = "2024"
+description = "A 3D modeling CLI for agents and artists with replayable mesh edits and geometric constraints"
+license = "Apache-2.0"
+repository = "https://github.com/unremarkablegames/quadsworth"
+include = ["/src/**", "/tests/**", "/build.rs", "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md"]
+
+[dependencies]
+anyhow = "1"
+bytemuck = { version = "1", features = ["derive"] }
+clap = { version = "4", features = ["derive"] }
+glam = { version = "0.30", features = ["serde", "bytemuck"] }
+png = "0.18"
+pollster = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wgpu = { version = "31", default-features = false, features = ["std", "metal", "vulkan", "dx12", "wgsl"] }
+gltf = { version = "1.4", default-features = false, features = ["utils","names"] }
+blake3 = "1"
+
+[build-dependencies]
+blake3 = "1"

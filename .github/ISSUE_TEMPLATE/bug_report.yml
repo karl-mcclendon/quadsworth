@@ -1,0 +1,31 @@
+name: Bug report
+description: Report a reproducible problem in Quadsworth.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Reports are public. Use [private reporting](https://github.com/unremarkablegames/quadsworth/security/advisories/new) for vulnerabilities.
+        Omit private assets, local paths and credentials.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the CLI commands or a small recipe starting from a primitive.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual results
+      description: Include relevant measurements or a preview when helpful.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Commit and operating system
+      description: Include the Rust version for build failures.
+  - type: input
+    id: graphics
+    attributes:
+      label: GPU and driver for rendering issues

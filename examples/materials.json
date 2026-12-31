@@ -1,0 +1,5 @@
+[
+  {"name":"Metal","include":["ship_rim","ship_trim*","ship_exhaust"],"roughness":0.32,"metallic":0.75},
+  {"name":"Window","include":["ship_glass","ship_glint"],"roughness":0.14},
+  {"name":"Enamel","include":["ship_*"],"roughness":0.46}
+]
