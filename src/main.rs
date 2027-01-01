@@ -33,6 +33,7 @@ mod reference_raster;
 mod regions;
 mod regression;
 mod relations;
+mod retopo;
 mod review;
 mod route;
 mod scene;
@@ -124,6 +125,14 @@ struct SelectionPair {
 }
 #[derive(Subcommand)]
 enum Command {
+    #[command(about = "Rebuild triangle topology in an independent editable project")]
+    Retopo(retopo::Options),
+    #[command(
+        about = "Restore detail, subdivide a local patch or refresh surface transfer on an editable target"
+    )]
+    Refine(retopo::Refine),
+    #[command(about = "Measure interpolation error and distortion across test bends")]
+    Poses(retopo::poses::Options),
     #[command(about = "Open a local interactive 3D viewer or inspect a live session")]
     #[command(name = "view")]
     Viewer(viewer::Options),
@@ -506,7 +515,11 @@ enum Command {
 }
 
 fn save(p: &impl serde::Serialize, path: &Path) -> Result<()> {
-    let data = serde_json::to_vec_pretty(p)?;
+    let data = if path.extension().is_some_and(|ext| ext == "qw") {
+        serde_json::to_vec(p)?
+    } else {
+        serde_json::to_vec_pretty(p)?
+    };
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     let mut f = fs::File::create_new(&tmp)?;
     let result = f
@@ -572,6 +585,18 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let file = match &cli.command {
+        Poses(opts) => {
+            ensure!(cli.preview.is_none(), "use render on a pose snapshot");
+            return opts.run(cli.no_cache);
+        }
+        Refine(opts) => {
+            ensure!(cli.preview.is_none(), "use render on the new project");
+            return opts.run(cli.no_cache);
+        }
+        Retopo(opts) => {
+            ensure!(cli.preview.is_none(), "use render on the new project");
+            return opts.run(cli.no_cache);
+        }
         Viewer(opts) => return opts.run(cli.no_cache),
         Daemon { .. } | Region { .. } | Review { .. } | Render { .. } => unreachable!(),
         Material {

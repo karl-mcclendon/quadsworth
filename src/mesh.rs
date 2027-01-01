@@ -73,6 +73,7 @@ pub struct Mesh {
     pub frame: Option<Frame>,
     pub colors: Vec<Vec3>,
     pub sphere: Option<(Vec3, f32)>,
+    pub shading: Option<(blake3::Hash, Vec<Vec3>)>,
 }
 
 #[derive(Copy, Clone, Debug, Serialize)]
@@ -102,6 +103,23 @@ impl Mesh {
             .extend(other.f.iter().map(|tri| tri.map(|i| i + offset)));
         self.mask.extend(&other.mask);
         self.colors.extend(&other.colors);
+    }
+    pub(crate) fn geometry_hash(&self) -> blake3::Hash {
+        let mut h = blake3::Hasher::new();
+        h.update(&(self.p.len() as u64).to_le_bytes());
+        for p in &self.p {
+            h.update(bytemuck::bytes_of(&p.to_array()));
+        }
+        h.update(bytemuck::cast_slice(&self.f));
+        h.finalize()
+    }
+    pub(crate) fn shading_normals(&self) -> Vec<Vec3> {
+        if let Some((revision, n)) = &self.shading
+            && *revision == self.geometry_hash()
+        {
+            return n.clone();
+        }
+        self.normals()
     }
     pub fn normals(&self) -> Vec<Vec3> {
         let mut n = vec![Vec3::ZERO; self.p.len()];

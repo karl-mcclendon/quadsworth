@@ -62,7 +62,7 @@ pub(crate) fn topology(mesh: &Mesh) -> Result<String> {
     Ok(hash.finalize().to_hex().to_string())
 }
 
-fn nearest(vertices: [DVec3; 3], point: DVec3) -> Option<(f64, [f64; 3])> {
+pub(crate) fn nearest(vertices: [DVec3; 3], point: DVec3) -> Option<(f64, [f64; 3])> {
     let [a, b, c] = vertices;
     let normal = (b - a).cross(c - a);
     let area2 = normal.length_squared();

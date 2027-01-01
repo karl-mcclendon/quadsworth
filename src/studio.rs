@@ -77,7 +77,7 @@ pub(crate) struct Camera {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Shot {
+pub(crate) struct Shot {
     center_mm: Vec3,
     span_mm: f32,
     direction: Vec3,
@@ -85,7 +85,7 @@ struct Shot {
 }
 
 impl Shot {
-    fn camera(self, name: String) -> Result<Camera> {
+    pub(crate) fn camera(self, name: String) -> Result<Camera> {
         ensure!(
             !name.is_empty()
                 && name.trim() == name

@@ -116,6 +116,8 @@ pub enum Edit {
     },
     Conform(Box<crate::covering::Conform>),
     Distribute(Box<crate::covering::Distribute>),
+    Indexed(Box<crate::retopo::Indexed>),
+    Replace(Box<crate::retopo::Indexed>),
     Loft(crate::surface::Loft),
     Sweep(crate::surface::Sweep),
     Transform {
@@ -185,6 +187,12 @@ impl Edit {
             Self::Settle(op) => return op.run(objects).map(Some),
             Self::Conform(op) => op.run(objects)?,
             Self::Distribute(op) => op.run(objects)?,
+            Self::Replace(op) => {
+                *objects
+                    .get_mut(&op.name)
+                    .context("missing replacement target")? = op.build()?
+            }
+            Self::Indexed(op) => insert(objects, &op.name, op.build()?)?,
             Self::Loft(op) => insert(
                 objects,
                 &op.name,
@@ -493,6 +501,8 @@ impl Project {
                 Some(
                     Edit::Clearance(_)
                         | Edit::Release { .. }
+                        | Edit::Replace(_)
+                        | Edit::Indexed(_)
                         | Edit::Loft(_)
                         | Edit::Sweep(_)
                         | Edit::Sphere { .. }
@@ -517,6 +527,13 @@ impl Project {
             && dry_from.is_none()
         {
             cache.checkpoint(&parts, self.cursor);
+        }
+        for step in edits.iter().flat_map(Edit::steps) {
+            if let Edit::Indexed(data) | Edit::Replace(data) = step
+                && let Some(mesh) = parts.get_mut(&data.name)
+            {
+                data.attach_shading(mesh)?;
+            }
         }
         Ok((parts, stats))
     }

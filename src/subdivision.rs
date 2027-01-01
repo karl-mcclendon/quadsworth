@@ -93,6 +93,7 @@ fn step(mesh: &Mesh, splits: &mut Vec<[u32; 3]>) -> Result<Mesh> {
         marks: mesh.marks.clone(),
         frame: mesh.frame,
         sphere: None,
+        shading: None,
     };
     let mut push = |s: Sample| {
         result.p.push(s.position.as_vec3());

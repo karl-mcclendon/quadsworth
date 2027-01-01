@@ -218,7 +218,7 @@ impl Pool {
             let normals = if let Some(s) = stream {
                 &s.normals
             } else {
-                generated = m.normals();
+                generated = m.shading_normals();
                 &generated
             };
             let mut verts = Vec::with_capacity(m.p.len());

@@ -9,7 +9,7 @@ use std::{
 };
 
 #[path = "flow.rs"]
-mod flow;
+pub(crate) mod flow;
 #[path = "relax.rs"]
 mod relax;
 
@@ -299,7 +299,7 @@ impl Output {
         let n = mesh.p.len();
         Self {
             mesh: mesh.clone(),
-            normals: mesh.normals(),
+            normals: mesh.shading_normals(),
             uv: vec![Vec2::NAN; n],
             corners: vec![Corner::default(); n],
             tangent: vec![Vec3::ZERO; n],

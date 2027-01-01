@@ -15,6 +15,8 @@ fn srgb(x: f32) -> u8 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample {
     pub color: [u8; 3],
+    pub normal: Vec3,
+    pub face: u32,
     pub object: u32,
     pub vertex: u32,
     pub depth: f32,
@@ -74,8 +76,8 @@ pub fn selected(
             let inv = camera.distance.map_or(1., |d| 1. / (d as f64 - q.z as f64));
             points.push((q.truncate().as_dvec2() - offset, q.z as f64, inv));
         }
-        let normals = shade.then(|| mesh.normals());
-        for face in &mesh.f {
+        let normals = shade.then(|| mesh.shading_normals());
+        for (face_id, face) in mesh.f.iter().enumerate() {
             let [i, j, k] = face.map(|n| n as usize);
             let [(a, za, wa), (b, zb, wb), (c, zc, wc)] = [points[i], points[j], points[k]];
             let low = a.min(b).min(c).ceil().max(DVec2::ZERO);
@@ -114,8 +116,10 @@ pub fn selected(
                     let t = weights.as_vec3();
                     let sample =
                         |values: &[Vec3]| values[i] * t.x + values[j] * t.y + values[k] * t.z;
-                    let color = normals.as_ref().map_or([0; 3], |normals| {
-                        let normal = sample(normals).normalize_or_zero();
+                    let normal = normals
+                        .as_ref()
+                        .map_or(Vec3::ZERO, |n| sample(n).normalize_or_zero());
+                    let color = normals.as_ref().map_or([0; 3], |_| {
                         let shading = 0.65 + 0.35 * normal.dot(light).abs();
                         (sample(&mesh.colors) * shading).to_array().map(srgb)
                     });
@@ -127,6 +131,8 @@ pub fn selected(
                         k
                     };
                     pixels[slot] = Some(Sample {
+                        normal,
+                        face: face_id as u32,
                         color,
                         object: index as u32,
                         vertex: vertex as u32,

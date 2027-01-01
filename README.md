@@ -307,6 +307,188 @@ and output paths. A new edit after undo replaces that project's redo branch.
 Bring accepted edits together by applying ordered JSON recipes to a fresh
 fork. Inspect each stage before merging the next.
 
+## Retopology
+
+Start with a triangle budget. Save the report and use its source revision
+when comparing plans. Every output is a new, independent editable project.
+
+```sh
+quadsworth retopo source.qw --target 60000 --dry-run > trial.json
+quadsworth retopo source.qw game.qw --target 60000 --plan rules.json \
+  --revision "$(jq -r .source_revision trial.json)" > game.json
+quadsworth audit game.qw --no-cache
+```
+
+A plan selects object names or prefixes ending in `*`. A local sphere
+selects intersecting faces in world millimeters. For example, an assembly
+with a housing, a label and a flexible cable could use this plan.
+
+```json
+{
+  "rules": [
+    {"objects":["housing*"],"min_triangles":300},
+    {"objects":["housing*"],"center_mm":[20,0,5],"radius_mm":8,"weight":8},
+    {"objects":["label"],"protect":true},
+    {"objects":["housing*"],"against":["cable"],"gap_mm":0.2},
+    {"objects":["cable"],"grid":{"rows":18,"sides":8}}
+  ]
+}
+```
+
+- Larger weights make local collapses more expensive. Weights multiply.
+  Floors apply per object up to its original triangle count. Protection
+  fixes selected vertices. Open borders, marks and masked vertices stay fixed.
+- The general solver ranks edge collapses across objects, checks connectivity
+  and orientation, flips edges and projects relaxed vertices onto the source.
+  A grid rule instead rebuilds a capped or looped sweep with at most the
+  requested rows and sides. It retains the row order required by flow mapping.
+  Keep grids separate from protection, masks, marks and weight rules.
+- `against` rejects replacement triangles crossing a named source surface.
+  Positive `gap_mm` also rejects closer replacements. Use whole objects
+  for these guards. Check final contacts separately since both objects can
+  move and existing overlaps can survive.
+- `--contacts contacts.json` tries alternative allocations and then
+  targets failed checks using crossing bounds and closest points. This
+  second pass re-solves affected objects at fixed counts. It accepts
+  fewer failures with no new failed relationships and passing mesh and
+  camera checks. Inspect `contact_repair` for residuals and applied rules.
+  Use `--strict` to require the total budget and all contacts before saving.
+- Save `--lock-allocation` output with
+  `jq '.locked_plan' trial.json > locked.json`. Reuse that plan with the
+  same source and camera priorities. Raising a floor or changing a grid
+  can exceed the budget. Check the actual counts and `budget_met`.
+
+### Appearance and surface limits
+
+Pass a JSON array with `--views views.json`. Use studio camera coordinates
+and square images. Occlusion includes the whole scene. Weight 1 measures
+only. Higher weights prioritize visible faces, especially silhouettes,
+object boundaries and changes in vertex color or normal.
+
+```json
+[
+  {
+    "name":"detail",
+    "camera":{"center_mm":[0,0,0],"span_mm":120,"direction":[0,0,1]},
+    "size":512, "objects":["housing*"], "weight":4,
+    "max_silhouette_px":2, "max_boundary_fraction":0.03,
+    "min_feature_iou":0.9, "min_feature_pixels":16,
+    "max_depth_rms_mm":0.5, "max_normal_rms_deg":12
+  }
+]
+```
+
+Limits are optional and block output on failure. Silhouette error is the
+largest bidirectional pixel distance between visible masks. Boundary
+fraction counts differing object IDs over their visible union. Depth and
+normal RMS compare matching IDs. Feature IoU scores each object separately.
+The pixel floor excludes small unions from this last metric only and
+defaults to one pixel. A required IoU fails when no object qualifies.
+Check shaded materials separately with the studio suite.
+
+Distances use corresponding objects in both directions. RMS, p95 and p99
+weight triangle center samples by area. Vertex and center samples give a
+lower bound on maximum error. A fixed opposing triangle per source triangle
+gives a conservative upper bound. `--max-error-mm` subdivides ambiguous
+triangles and withholds output on either exceeded or unresolved limits.
+Inspect `findings` and `regions` for local measurements and suggested rules.
+`--limit` truncates ranked findings, leaving totals intact.
+
+`--reject-self-intersections` blocks transverse crossings between
+nonadjacent faces within an object, including those present in the source.
+Coplanar overlaps, adjacent faces and inter-object collisions are outside
+that test. Check `previously_clear_objects` for newly affected objects.
+
+### Refining a reduced project
+
+```sh
+quadsworth refine source.qw game.qw finer.qw --objects housing --restore 8
+quadsworth refine source.qw finer.qw patch.qw --objects housing \
+  --center 20,0,5 --radius-mm 8 --add 20
+quadsworth refine source.qw patch.qw bound.qw --objects housing --rebind --colors
+```
+
+Each output keeps the target history and adds one undoable edit. Restore
+replays a shorter collapse history per unedited object, before final
+smoothing and edge flips. Fixed grids have no collapse history. Local
+refinement splits eligible interior edges within the budget and retains
+existing vertex positions. Inspect `flow_invalidated` after changing topology.
+
+Each vertex stores a source revision, triangle reference, barycentric
+coordinates, signed offset and normal agreement through its object binding.
+Rebind refreshes changed regions after vertex edits. Color transfer skips
+low-confidence anchors. To intentionally change the source, pass
+`--rebind --from-revision OLD_REVISION --objects '*'` with matching object
+names. This refreshes the mappings while preserving target geometry.
+
+Repeat contact, camera and error checks on each output. Verify coverage,
+material layouts, marks and topology-dependent attachments separately.
+A static pass records zero tested poses.
+
+### Deformation-aware refinement
+
+Use independent test bends on a reduced project to allocate a shared
+triangle budget. A suite is a JSON array. Each entry describes one
+smooth transition from a stationary region to a rotated region.
+
+```json
+[
+  {
+    "name":"flex", "objects":["sleeve*"],
+    "pivot_mm":[0,0,0], "direction":[1,0,0], "axis":[0,0,1],
+    "half_width_mm":40, "radius_mm":80, "angles_deg":[30,60,90],
+    "weight":1, "max_rms_mm":0.5, "max_p95_mm":1, "max_flips":0
+  }
+]
+```
+
+```sh
+quadsworth poses game.qw --suite bends.json > before.json
+quadsworth refine source.qw game.qw fitted.qw --poses bends.json --add 800 \
+  --strict --contacts contacts.json --views views.json > fitted.json
+quadsworth poses fitted.qw --suite bends.json --strict
+quadsworth poses fitted.qw --suite bends.json --snapshot flex \
+  --angle-deg 60 --output flex.qw
+```
+
+The direction points toward the moving side. Rotation follows the
+right-hand rule around the supplied axis through the pivot. A smoothstep
+weight blends rest and rotated positions between minus and plus the
+half-width along the direction. Radius limits scoring and eligible edges.
+The snapshot contains only selected objects and applies the field across
+each entire object. For independent branches of one mesh, set
+`lateral_falloff_mm` to an inner and outer radius such as `[45,70]`.
+The bend retains full strength inside the inner cylinder along the
+direction through the pivot and fades smoothly to zero at the outer
+cylinder. The snapshot is an independent inspection copy without a rig.
+
+Each test compares the analytic bend at each rest triangle centroid
+with the mean of its three bent vertices. The sphere and transition band
+select centroids. RMS, p95 and area fractions use rest area weights.
+Peak is the largest sampled error. Flips compare face orientation to
+the analytic tangent plane. Compression and stretch count area ratios
+below one half and above two respectively. Transverse self-intersections
+are counted over each whole posed object. These tests exclude coplanar
+overlap, collisions between objects and combined motions.
+
+Optional limits are `max_rms_mm`, `max_p95_mm`, `max_peak_mm`,
+`max_compressed_fraction`, `max_stretched_fraction`, `max_flips` and
+`max_self_pairs` or `max_self_length_mm`. Compare total transverse
+intersection length across resolutions since a finer mesh can split a
+single intersection into more triangle pairs. Standalone measurement returns a report even on
+failure. Add `--strict` for a nonzero exit on failed checks.
+
+With `--poses`, refinement ranks interior edge splits by estimated
+reduction in squared interpolation error weighted by rest area and bend
+priority. Each bend averages its angles. Existing positions, normals
+and colors stay fixed. New vertices bisect edges in the rest pose.
+Use `--objects` or a local sphere to restrict edits while still testing
+the entire suite. The tool withholds output on failed pose limits,
+unmeasured objects, increased RMS or additional flips. Set explicit
+limits for peak error, distortion and intersections if these are
+acceptance criteria. View, contact and surface tests use the rest pose.
+Validate final animation with the production rig and weights.
+
 ## Automatic checkpoints
 
 Each command resumes from the closest matching checkpoint in

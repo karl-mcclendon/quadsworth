@@ -258,6 +258,7 @@ fn read(path: &Path, key: &Hash) -> Result<Objects> {
             marks: h.marks,
             frame: Some(h.frame),
             sphere: h.sphere,
+            shading: None,
         };
         mesh.check()?;
         ensure!(h.frame.center.is_finite() && h.frame.span.is_finite() && h.frame.span > 0.);

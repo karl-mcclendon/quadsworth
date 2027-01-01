@@ -5,7 +5,7 @@ use crate::{
     scene::{self, Objects},
 };
 use anyhow::{Result, ensure};
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -95,6 +95,23 @@ impl Witness {
             self.take(p.distance(q), p, q);
         }
     }
+}
+
+pub(crate) fn closer(a: [Vec3; 3], b: [Vec3; 3], gap: f64) -> bool {
+    let a = a.map(|p| p.as_dvec3());
+    let b = b.map(|p| p.as_dvec3());
+    let mut w = Witness::default();
+    for i in 0..3 {
+        for (f, p) in [(a, b[i]), (b, a[i])] {
+            if crate::regions::nearest(f, p).is_some_and(|(d, _)| d < gap * gap) {
+                return true;
+            }
+        }
+        for j in 0..3 {
+            w.edges([a[i], a[(i + 1) % 3]], [b[j], b[(j + 1) % 3]]);
+        }
+    }
+    w.gap < gap
 }
 
 type Edge = [u32; 2];
@@ -435,6 +452,15 @@ impl Check {
 }
 
 impl Relations {
+    pub(crate) fn minimum(&self, name: &str) -> Result<f64> {
+        Ok(self
+            .checks
+            .iter()
+            .find(|c| c.name == name)
+            .ok_or_else(|| anyhow::anyhow!("missing check {name}"))?
+            .limits()?
+            .0)
+    }
     pub fn evaluate(&self, objects: &Objects) -> Result<Value> {
         ensure!(
             !self.checks.is_empty(),

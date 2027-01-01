@@ -166,7 +166,7 @@ pub(super) fn constant(
     faces: Option<&[usize]>,
 ) {
     let s = streams.entry(key.to_owned()).or_default();
-    let normals = m.normals();
+    let normals = m.shading_normals();
     if let Some(ids) = faces {
         let (mesh, source) = compact(m, ids);
         out.append(&mesh);

@@ -1071,3 +1071,253 @@ fn surface_layers_and_tracked_visibility() {
     run("apply shell.qw miss.json", false);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn independent_retopology() {
+    let dir = std::env::temp_dir().join(format!("retopo-test-{}", std::process::id()));
+    let run = runner(&dir);
+    let ok = |line: &str| run(line, true);
+    ok("new high.qw --segments 32");
+    ok("mark high.qw pole front:512,512");
+    let pole = ok("pick high.qw pole")["hit"]["point"].clone();
+    ok("stroke high.qw mask --at pole --radius 12 --amount 1");
+    let original = fs::read(dir.join("high.qw")).unwrap();
+    let dry = ok("retopo high.qw --target 200 --dry-run --lock-allocation");
+    fs::write(dir.join("locked.json"), dry["locked_plan"].to_string()).unwrap();
+    let locked = ok("retopo high.qw --target 400 --dry-run --plan locked.json");
+    assert_eq!(dry["findings"], locked["findings"]);
+    assert_eq!(dry["triangles"], 200);
+    assert_eq!(dry["after"]["boundary_edges"], 0);
+    assert!(dry["edge_flips"].as_u64().unwrap() > 0);
+    assert!(dry["projected_moves"].as_u64().unwrap() > 0);
+    assert!(dry["source_to_target"]["max_mm"].as_f64().unwrap() > 0.);
+    let revision = dry["source_revision"].as_str().unwrap();
+    run("retopo high.qw high.qw --target 200", false);
+    run("retopo high.qw test.qw --target 200 --revision bad", false);
+    run(
+        "retopo high.qw test.qw --target 200 --max-error-mm 0",
+        false,
+    );
+    assert!(!dir.join("test.qw").exists());
+    let out = ok(&format!(
+        "retopo high.qw low.qw --target 200 --revision {revision}"
+    ));
+    assert_eq!(dry["findings"], out["findings"]);
+    let rule = &dry["findings"][0]["rule"];
+    fs::write(
+        dir.join("rules.json"),
+        serde_json::json!({"rules":[rule]}).to_string(),
+    )
+    .unwrap();
+    ok("retopo high.qw --dry-run --target 200 --plan rules.json");
+    fs::write(
+        dir.join("rules.json"),
+        r#"{"rules":[{"objects":["*"],"protect":true}]}"#,
+    )
+    .unwrap();
+    let protected = ok("retopo high.qw --dry-run --target 200 --plan rules.json");
+    assert_eq!(protected["budget_met"], false);
+    assert_eq!(protected["triangles"], dry["source_triangles"]);
+    assert_eq!(original, fs::read(dir.join("high.qw")).unwrap());
+    fs::remove_file(dir.join("high.qw")).unwrap();
+    assert_eq!(ok("pick low.qw pole --no-cache")["hit"]["point"], pole);
+    ok("clear low.qw");
+    ok("undo low.qw");
+    ok("redo low.qw");
+    assert_eq!(ok("audit low.qw --no-cache")["triangles"], 200);
+    ok("export low.qw low.glb");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn rebuild_sweep_with_contact_goals() {
+    let dir = std::env::temp_dir().join(format!("retopo-sweep-{}", std::process::id()));
+    let run = runner(&dir);
+    let ok = |line: &str| run(line, true);
+    fs::write(dir.join("scene.json"),r#"[
+        {"sweep":{"name":"bar","path":[[0,0,0,1,1],[10,0,0,1,1],[14,10,0,1,1]],"up":[0,0,1],"color":[1,0,0],"segments":16,"steps":6}},
+        {"sphere":{"name":"bead","radius":4,"center":[30,0,0],"segments":32}},
+        {"sphere":{"name":"cap","radius":3,"center":[41,0,0],"segments":24}}
+    ]"#).unwrap();
+    ok("compose high.qw scene.json");
+    fs::write(dir.join("plan.json"),r#"{"rules":[{"objects":["bar"],"grid":{"rows":6,"sides":6}},{"objects":["be*"],"min_triangles":100}]}"#).unwrap();
+    fs::write(dir.join("contacts.json"),r#"{"checks":[{"name":"spacing","mode":"touch","objects":["bead"],"against":["cap"],"max_mm":1}]}"#).unwrap();
+    let out = ok("retopo high.qw low.qw --target 300 --plan plan.json --contacts contacts.json");
+    assert_eq!(out["grid_objects"], 1);
+    let refreshed = ok("refine high.qw low.qw bound.qw --objects bar --rebind");
+    let grid = refreshed["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["object"] == "bar")
+        .unwrap();
+    assert_eq!(grid["action"], "replace_grid_for_object");
+    assert_eq!(out["triangles"], 300);
+    assert_eq!(out["contact_passes"][0]["failed_pairs"], 1);
+    run(
+        "retopo high.qw rejected.qw --target 300 --plan plan.json --contacts contacts.json --strict",
+        false,
+    );
+    assert!(!dir.join("rejected.qw").exists());
+    assert!(out["transferred_normals"].as_u64().unwrap() > 0);
+    let info = ok("inspect low.qw");
+    assert_eq!(info["objects"]["bar"]["triangles"], 72);
+    assert!(info["objects"]["bead"]["triangles"].as_u64().unwrap() >= 100);
+    ok("export low.qw a.glb");
+    ok("export low.qw b.glb --no-cache");
+    assert_eq!(
+        fs::read(dir.join("a.glb")).unwrap(),
+        fs::read(dir.join("b.glb")).unwrap()
+    );
+    for invalid in [
+        r#"{"objects":["missing"],"protect":true}"#,
+        r#"{"objects":["bead"],"weight":0}"#,
+        r#"{"objects":["cap"],"protect":true,"center_mm":[0,0,0],"radius_mm":1}"#,
+        r#"{"objects":["bar"],"grid":{"rows":4,"sides":2}}"#,
+        r#"{"objects":["bar"],"protect":true,"unknown":1}"#,
+    ] {
+        fs::write(dir.join("bad.json"), format!(r#"{{"rules":[{invalid}]}}"#)).unwrap();
+        run("retopo high.qw test.qw --target 200 --plan bad.json", false);
+        assert!(!dir.join("test.qw").exists());
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn retopo_surface_edit_and_replay() {
+    let dir = std::env::temp_dir().join(format!("qw-retopo-surface-{}", std::process::id()));
+    let run = runner(&dir);
+    let ok = |line: &str| run(line, true);
+    ok("new hi.qw --segments 32");
+    let view = r#"[{"name":"detail","camera":{"center_mm":[0,0,0],"span_mm":120,"direction":[0,0,1]},"size":128,"objects":["base"],"weight":4,"max_silhouette_px":8}]"#;
+    fs::write(dir.join("views.json"), view).unwrap();
+    let report =
+        ok("retopo hi.qw low.qw --target 240 --views views.json --max-error-mm 8 --strict");
+    assert!(report["symmetric_mm"]["upper"].as_f64().unwrap() <= 8.);
+    assert!(report["source_to_target"]["p95_mm"].as_f64().unwrap() > 0.);
+    assert_eq!(report["appearance"]["passed"], true);
+    assert_eq!(report["self_intersections"]["pairs"], 0);
+    assert_eq!(report["correspondence"]["reversible_steps"], 360);
+    let file = |name: &str| fs::read(dir.join(name)).unwrap();
+    let low = file("low.qw");
+    let data: Value = serde_json::from_slice(&low).unwrap();
+    let indexed = &data["history"][0]["group"]["edits"][0]["indexed"];
+    assert_eq!(indexed["surface"]["anchors"].as_array().unwrap().len(), 122);
+    let restored = ok("refine hi.qw low.qw more.qw --objects base --restore 60");
+    assert_eq!(restored["triangles_added"], 120);
+    let initial_size = file("more.qw").len();
+    assert_eq!(ok("undo more.qw")["triangles"], 240);
+    assert_eq!(file("more.qw").len(), initial_size);
+    assert_eq!(ok("redo more.qw --no-cache")["triangles"], 360);
+    let added =
+        ok("refine hi.qw low.qw patch.qw --objects base --center 0,0,50 --radius-mm 36 --add 20");
+    assert_eq!(added["triangles_added"], 20);
+    assert!(added["correspondence"]["reused"].as_u64().unwrap() > 0);
+    run(
+        "refine hi.qw patch.qw reject.qw --restore 1 --objects base",
+        false,
+    );
+    let patch: Value = serde_json::from_slice(&file("patch.qw")).unwrap();
+    let added_mesh = &patch["history"][1]["group"]["edits"][0]["replace"];
+    let old = indexed["positions"].as_array().unwrap();
+    assert_eq!(
+        &added_mesh["positions"].as_array().unwrap()[..old.len()],
+        old
+    );
+    assert_eq!(low, file("low.qw"));
+    let rebind = ok("refine hi.qw low.qw reb.qw --rebind --objects base --colors");
+    assert_eq!(rebind["correspondence"]["reused"], 122);
+    assert_eq!(rebind["triangles_added"], 0);
+    fs::write(dir.join("views.json"), view.replace("px\":8", "px\":0")).unwrap();
+    run("retopo hi.qw bad.qw --target 32 --views views.json", false);
+    assert!(!dir.join("bad.qw").exists());
+    ok("mark hi.qw mark front:512,512");
+    run(
+        "refine hi.qw low.qw stale.qw --objects base --rebind",
+        false,
+    );
+    assert!(!dir.join("stale.qw").exists());
+    let refresh = ok(&format!(
+        "refine hi.qw low.qw fresh.qw --objects base --rebind --from-revision {}",
+        report["source_revision"].as_str().unwrap()
+    ));
+    assert_eq!(refresh["correspondence"]["reused"], 0);
+    let fresh: Value = serde_json::from_slice(&file("fresh.qw")).unwrap();
+    assert_eq!(
+        fresh["history"][1]["group"]["edits"][0]["replace"]["positions"],
+        indexed["positions"]
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn deformation_refinement_preserves_rest_and_gates_output() {
+    let dir = std::env::temp_dir().join(format!("qw-bend-{}", std::process::id()));
+    let run = runner(&dir);
+    let ok = |line: &str| run(line, true);
+    let suite = serde_json::json!([{
+        "name":"fold","objects":["base"],"pivot_mm":[0,0,0],"direction":[1,0,0],
+        "axis":[0,0,1],"angles_deg":[35,70],"half_width_mm":45,"radius_mm":65
+    }]);
+    let write =
+        |v: &Value| fs::write(dir.join("test.json"), serde_json::to_vec(v).unwrap()).unwrap();
+    write(&suite);
+    ok("new src.qw --segments 32");
+    ok("retopo src.qw target.qw --target 240");
+    let file = |path: &str| fs::read(dir.join(path)).unwrap();
+    let base = file("target.qw");
+    let before = ok("poses target.qw --suite test.json --strict");
+    let result = ok("refine src.qw target.qw refined.qw --add 36 --poses test.json");
+    assert_eq!(before["checks"], result["deformation"]["before"]["checks"]);
+    assert_eq!(before["revision"], result["target_revision"]);
+    assert_eq!(result["poses_tested"], 2);
+    assert_eq!(result["triangles_added"], 36);
+    let measured = ok(
+        "poses refined.qw --suite test.json --strict --no-cache --snapshot fold --angle-deg 70 --output fold.qw",
+    );
+    for (i, check) in measured["checks"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(check, &result["deformation"]["after"]["checks"][i]);
+        assert!(
+            check["rms_mm"].as_f64().unwrap()
+                < before["checks"][i]["rms_mm"].as_f64().unwrap() * 0.9
+        );
+    }
+    assert_eq!(ok("audit fold.qw --no-cache")["triangles"], 276);
+    let data: Value = serde_json::from_slice(&file("refined.qw")).unwrap();
+    let original = &data["history"][0]["group"]["edits"][0]["indexed"];
+    let output = &data["history"][1]["group"]["edits"][0]["replace"];
+    for field in ["positions", "colors", "shading_normals"] {
+        let old = original[field].as_array().unwrap();
+        assert_eq!(&output[field].as_array().unwrap()[..old.len()], old);
+    }
+    assert_eq!(ok("undo refined.qw")["triangles"], 240);
+    assert_eq!(ok("redo refined.qw --no-cache")["triangles"], 276);
+    let mut bad = suite.clone();
+    bad[0]["max_rms_mm"] = serde_json::json!(0);
+    write(&bad);
+    run(
+        "refine src.qw target.qw rejected.qw --poses test.json --add 36",
+        false,
+    );
+    run(
+        "poses target.qw --suite test.json --strict --snapshot fold --angle-deg 35 --output rejected.qw",
+        false,
+    );
+    assert!(!dir.join("rejected.qw").exists());
+    assert_eq!(base, file("target.qw"));
+    for (key, value) in [
+        ("axis", serde_json::json!([0, 0, 0])),
+        ("lateral_falloff_mm", serde_json::json!([40, 30])),
+        ("angles_deg", serde_json::json!([60, 60])),
+        ("radius_mm", serde_json::json!(0)),
+        ("pivot_mm", serde_json::json!([500, 500, 500])),
+        ("objects", serde_json::json!(["unknown"])),
+        ("max_compressed_fraction", serde_json::json!(1.5)),
+    ] {
+        let mut bad = suite.clone();
+        bad[0][key] = value;
+        write(&bad);
+        run("poses target.qw --suite test.json", false);
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}

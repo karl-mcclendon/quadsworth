@@ -643,7 +643,7 @@ fn encode<'a, W: Write>(
                         if let Some(s) = pack.streams.get(name) {
                             &s.normals
                         } else {
-                            normals = m.normals();
+                            normals = m.shading_normals();
                             &normals
                         }
                     }

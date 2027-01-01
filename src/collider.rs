@@ -511,6 +511,13 @@ impl Ray {
     }
 }
 
+pub(crate) struct Projection {
+    pub point: DVec3,
+    pub normal: DVec3,
+    pub face: usize,
+    pub barycentric: [f64; 3],
+    pub triangle: [DVec3; 3],
+}
 pub(crate) struct Projector {
     surface: Surface,
     normals: Vec<DVec3>,
@@ -540,6 +547,10 @@ impl Projector {
     }
 
     pub(crate) fn sample(&self, p: DVec3) -> Result<(DVec3, DVec3)> {
+        let h = self.anchor(p)?;
+        Ok((h.point, h.normal))
+    }
+    pub(crate) fn anchor(&self, p: DVec3) -> Result<Projection> {
         ensure!(p.is_finite(), "nonfinite projection point");
         let mut best = Nearest {
             point: DVec3::ZERO,
@@ -558,7 +569,13 @@ impl Projector {
         let y = d.cross(c - a).dot(n) / n.length_squared();
         let z = (b - a).cross(d).dot(n) / n.length_squared();
         let normal = (i * (1. - y - z) + j * y + k * z).normalize_or(tri.normal);
-        Ok((best.point, normal))
+        Ok(Projection {
+            point: best.point,
+            normal,
+            face: tri.face,
+            barycentric: [1. - y - z, y, z],
+            triangle: [a, b, c],
+        })
     }
 }
 

@@ -50,6 +50,7 @@ impl Bounds {
 }
 
 struct Face<'a> {
+    ids: [u32; 3],
     name: &'a str,
     points: [Vec3; 3],
     bounds: Bounds,
@@ -161,6 +162,7 @@ pub fn within(
         faces.extend(m.f.iter().map(|f| {
             let points = f.map(|i| m.p[i as usize]);
             Face {
+                ids: *f,
                 name,
                 points,
                 bounds: Bounds::of(points),
@@ -226,10 +228,103 @@ pub fn within(
     }))
 }
 
+pub(crate) struct Guard {
+    faces: Vec<Face<'static>>,
+    nodes: Vec<Node>,
+    gap: f64,
+}
+impl Guard {
+    pub(crate) fn new(mesh: &crate::mesh::Mesh, gap: f64) -> Self {
+        let mut faces: Vec<_> = mesh
+            .f
+            .iter()
+            .map(|&ids| {
+                let points = ids.map(|i| mesh.p[i as usize]);
+                Face {
+                    name: "",
+                    ids,
+                    points,
+                    bounds: Bounds::of(points),
+                }
+            })
+            .collect();
+        let mut nodes = vec![];
+        build(&mut nodes, &mut faces, 0);
+        Self { faces, nodes, gap }
+    }
+    fn any(&self, p: [Vec3; 3], mut test: impl FnMut(&Face) -> bool) -> bool {
+        let Bounds(a, b) = Bounds::of(p);
+        let bounds = Bounds(a - self.gap as f32, b + self.gap as f32);
+        let mut i = 0;
+        while i < self.nodes.len() {
+            let node = &self.nodes[i];
+            if !node.bounds.overlaps(bounds) {
+                i = node.skip;
+                continue;
+            }
+            for f in &self.faces[node.leaves.clone()] {
+                if bounds.overlaps(f.bounds) && test(f) {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+        false
+    }
+    pub(crate) fn rejects(&self, t: [Vec3; 3]) -> bool {
+        self.any(t, |f| {
+            intersection(t, f.points).is_some()
+                || self.gap > 0. && crate::relations::closer(t, f.points, self.gap)
+        })
+    }
+    pub(crate) fn self_hits(&self) -> (usize, Option<DVec3>, f64) {
+        let mut length = 0.;
+        let mut count = 0;
+        let mut point = None;
+        for a in &self.faces {
+            self.any(a.points, |b| {
+                if a.ids < b.ids
+                    && !a.ids.iter().any(|v| b.ids.contains(v))
+                    && let Some([x, y]) = intersection(a.points, b.points)
+                {
+                    count += 1;
+                    point.get_or_insert(x.midpoint(y));
+                    length += x.distance(y);
+                }
+                false
+            });
+        }
+        (count, point, length)
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::scene::Sphere;
+
+    #[test]
+    fn guards_distinguish_proximity_from_crossing() {
+        let flat = [Vec3::ZERO, Vec3::X, Vec3::Y];
+        let mut mesh = crate::mesh::Mesh {
+            p: flat.to_vec(),
+            f: vec![[0, 1, 2]],
+            ..Default::default()
+        };
+        let above = flat.map(|p| p + Vec3::Z * 0.125);
+        assert!(!Guard::new(&mesh, 0.1).rejects(above));
+        assert!(Guard::new(&mesh, 0.15).rejects(above));
+        let through = [
+            Vec3::new(0.2, 0.2, -1.),
+            Vec3::new(0.2, 0.2, 1.),
+            Vec3::new(0.6, 0.2, 0.),
+        ];
+        assert!(Guard::new(&mesh, 0.).rejects(through));
+        mesh.p.extend(through);
+        mesh.f.push([3, 4, 5]);
+        let (count, _, length) = Guard::new(&mesh, 0.).self_hits();
+        assert_eq!(count, 1);
+        assert!((length - 0.4).abs() < 1e-6);
+    }
 
     #[test]
     fn region_trims_transverse_segments() {

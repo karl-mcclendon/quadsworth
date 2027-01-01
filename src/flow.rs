@@ -3,22 +3,22 @@ use anyhow::{Context, Result, ensure};
 use glam::{DVec3, Vec2};
 use serde_json::{Value, json};
 
-pub(super) struct Flow {
+pub(crate) struct Flow {
     uv: Vec<[Vec2; 3]>,
     side_faces: usize,
     pub(super) report: Value,
 }
 
-struct Grid {
-    rows: usize,
-    sides: usize,
-    wrapped: bool,
-    looped: bool,
-    caps: bool,
+pub(crate) struct Grid {
+    pub(crate) rows: usize,
+    pub(crate) sides: usize,
+    pub(crate) wrapped: bool,
+    pub(crate) looped: bool,
+    pub(crate) caps: bool,
 }
 
 impl Grid {
-    fn infer(mesh: &Mesh) -> Result<Self> {
+    pub(crate) fn infer(mesh: &Mesh) -> Result<Self> {
         let sides = (*mesh.f[0].iter().max().unwrap() as usize).saturating_sub(1);
         ensure!(
             sides >= 2 && sides <= mesh.p.len() / 2,
@@ -83,7 +83,7 @@ fn cap(mesh: &Mesh, start: usize, n: usize, pole: usize, sign: f64) -> Result<Ve
 }
 
 impl Flow {
-    pub(super) fn new(mesh: &Mesh, tile: Option<Vec2>) -> Result<Self> {
+    pub(crate) fn new(mesh: &Mesh, tile: Option<Vec2>) -> Result<Self> {
         let Grid {
             rows,
             sides,

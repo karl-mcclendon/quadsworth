@@ -2,6 +2,24 @@
 
 Quadsworth is a general-purpose 3D modeling CLI.
 
+## Agent-first modeling tools
+
+- The modeling agent owns cleanup, including after automated retopology.
+  Design the public CLI around the outcomes the agent must achieve.
+  Keep individual edge and vertex operations internal unless they solve
+  a demonstrated agent workflow.
+- Return ranked, localized findings with measurements and reusable region
+  selectors. An agent must be able to feed a finding into a repair without
+  picking geometry on screen or enumerating vertex IDs.
+- Let the agent specify geometric goals, budgets, constraints and protected
+  regions. Support evaluating alternative repairs on the same input revision.
+  Report tradeoffs, unmet constraints and invalidated data explicitly.
+- Verify repairs against the original failure and check for regressions
+  outside the edited region. For deformation issues, compare representative
+  poses. Flag untested poses and missing measurements.
+- Keep the high-resolution source intact. Retopology creates a separate
+  editable project. Rebaking must preserve edits to the target mesh.
+
 ## Behavior and data upgrades
 
 - New behavior replaces old behavior. Remove superseded code in the same
