@@ -32,6 +32,17 @@ pub struct Fiber {
     pub shift_deg: f32,
 }
 
+impl Fiber {
+    pub(crate) fn check(self) -> Result<()> {
+        ensure!(
+            (0.0..=1.).contains(&self.secondary)
+                && (0.0..=1.).contains(&self.backlight)
+                && (-45.0..=45.).contains(&self.shift_deg),
+            "fiber requires secondary and backlight in 0..1 and shift_deg in -45..45"
+        );
+        Ok(())
+    }
+}
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Finish {
@@ -324,13 +335,8 @@ impl Recipe {
         let n = self.size;
         let w = self.wear;
         if let Some(fiber) = f.fiber {
-            ensure!(
-                (0.0..=1.).contains(&fiber.secondary)
-                    && (0.0..=1.).contains(&fiber.backlight)
-                    && (-45.0..=45.).contains(&fiber.shift_deg)
-                    && f.metallic == 0.,
-                "fiber requires secondary and backlight in 0..1, shift_deg in -45..45 and zero metallic"
-            );
+            fiber.check()?;
+            ensure!(f.metallic == 0., "fiber requires zero metallic");
         }
         ensure!(
             n.is_power_of_two()

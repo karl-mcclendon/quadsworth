@@ -19,7 +19,8 @@ allowed = set("""
 .github/FUNDING.yml .github/pull_request_template.md .github/workflows/ci.yml
 .gitignore AGENTS.md CONTRIBUTING.md Cargo.lock Cargo.toml LICENSE LICENSING.md
 Makefile README.md SECURITY.md build.rs dev docs/PUBLISHING.md docs/assembly.md docs/relations.md docs/shell.md docs/route.md
-examples/canopy.json examples/review.json
+docs/agent.md docs/cleanup.md docs/relief.md docs/shape.md
+examples/canopy.json examples/review.json examples/shape.json
 examples/lighting/low-key.json examples/lighting/overcast.json examples/lighting/studio.json
 examples/materials/brushed-brass.json examples/materials/ribbed-knit.json
 examples/materials/stretch-fabric.json examples/materials/worn-leather.json
@@ -28,7 +29,7 @@ examples/materials.json examples/profile.json examples/profile.png
 examples/rocket.json examples/rocket.mjs examples/rocket.png
 scripts/check-public-source.py tools/recipe.mjs scripts/bundle-viewer.mjs
 src/viewer/three.js.gz src/viewer/THREE-LICENSE src/viewer/index.html
-src/viewer/viewer.js src/viewer/studio.js src/viewer/viewer.css
+src/viewer/viewer.js src/viewer/rig.js src/viewer/studio.js src/viewer/viewer.css
 .github/workflows/pages.yml website/LICENSE website/icon.svg scripts/check-website.py scripts/prepare-website.py scripts/check-studio.mjs
 website/index.html website/site.css website/viewer.js website/brick.glb.gz
 website/brick-studio.webp website/hero.webp website/hip.webp website/glove.webp
@@ -48,7 +49,7 @@ for entry in git("ls-files", "-s", "-z").split(b"\0"):
     mode, oid, stage = info.split()
     if mode not in ("100644", "100755") or stage != "0":
         sys.exit(f"Unexpected file mode or merge conflict in {name!r}")
-    if name not in allowed and not re.fullmatch(r"(src|tests)/[a-zA-Z0-9_/-]+\.(rs|wgsl)", name):
+    if name not in allowed and name not in {"tools/design.mjs", "tools/geometry.mjs", "tests/design.mjs", "docs/design.md"} and not re.fullmatch(r"(?:src|tests)/[a-zA-Z0-9_/-]+\.(?:rs|wgsl)|docs/agents/(?:index\.md|[a-z0-9-]+\.json)", name):
         sys.exit(f"Review unexpected file {name!r}")
     blob = git("cat-file", "blob", oid)
     if suspect.search(gzip.decompress(blob) if name.endswith(".gz") else blob):

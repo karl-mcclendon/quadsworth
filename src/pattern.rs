@@ -12,7 +12,7 @@ pub(crate) struct PanelUv {
     pub panels: usize,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pattern {
     pub(crate) name: String,
@@ -29,11 +29,13 @@ pub struct Pattern {
     contact_relaxation: Option<crate::collider::Smoothing>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Panel {
     name: String,
+    #[schemars(with = "Vec<[f64; 2]>")]
     flat: Vec<DVec2>,
+    #[schemars(with = "Vec<[f64; 3]>")]
     placed: Vec<DVec3>,
     triangles: Vec<[usize; 3]>,
     #[serde(default)]
@@ -44,8 +46,10 @@ struct Panel {
     bending: Vec<Bending>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     attachments: Vec<attachment::Attachment>,
+    #[schemars(with = "Option<[f32; 3]>")]
     color: Option<Vec3>,
     #[serde(default)]
+    #[schemars(with = "Vec<[f32; 3]>")]
     colors: Vec<Vec3>,
     warp: Option<f64>,
     weft: Option<f64>,
@@ -54,16 +58,17 @@ struct Panel {
     density: Option<f64>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Bending {
     nodes: Vec<usize>,
     compliance: f64,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Elastic {
     nodes: Vec<usize>,
+    #[schemars(with = "Option<[f64; 2]>")]
     axis: Option<DVec2>,
     scale: f64,
     compliance: f64,
@@ -87,7 +92,7 @@ impl Stretch {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Seam {
     a: String,
@@ -467,6 +472,7 @@ impl Pattern {
             report["surface_contacts"] = final_contacts;
         }
         mesh.check()?;
+        crate::crossings::Guard::check_result(&mesh)?;
         for &t in &mesh.f {
             let [a, b, c] = t.map(|i| mesh.p[i as usize]);
             ensure!(
@@ -532,6 +538,7 @@ impl Pattern {
             max_move_mm: report["max_move_mm"].as_f64().unwrap_or_default() as f32,
             changed_vertices: mesh.p.len(),
             simulations: vec![report],
+            ..Deformation::default()
         };
         parts.insert(self.name.clone(), mesh);
         Ok(summary)

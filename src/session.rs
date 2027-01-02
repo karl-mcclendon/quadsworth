@@ -54,8 +54,8 @@ impl Model {
         let dir = parent(file);
         let source = project.source.as_ref().map(|s| dir.join(s));
         let key = revision(file_key, source.as_deref())?;
-        let mut cache = (!cache_off).then(|| cache::Cache::new(dir));
-        let (mut parts, _) = project.build(dir, cache.as_mut(), None)?;
+        let mut cache = (!cache_off).then(|| cache::Cache::new(file));
+        let (mut parts, _) = project.build(dir, cache.as_mut(), None, true)?;
         let gaps = clearance::evaluate(&project, &mut parts)?;
         crate::dependencies::resolve(&project, &mut parts)?;
         let frame = project.visible_frame(&mut parts, only)?;
@@ -86,16 +86,22 @@ impl Model {
     }
     fn protect(&self, p: &Path) -> Result<()> {
         crate::output::Plan {
-            inputs: std::iter::once(&self.path)
-                .chain(self.source.iter())
-                .cloned()
+            inputs: [self.path.clone(), crate::project::manifest(&self.path)]
+                .into_iter()
+                .chain(self.source.iter().cloned())
                 .collect(),
             outputs: vec![p.to_owned()],
         }
         .check()
     }
 }
-fn revision(file_key: blake3::Hash, source: Option<&Path>) -> Result<blake3::Hash> {
+pub(crate) fn file_key(bytes: &[u8], only: &[String]) -> Result<blake3::Hash> {
+    let mut h = blake3::Hasher::new();
+    h.update(blake3::hash(bytes).as_bytes());
+    serde_json::to_writer(&mut h, &crate::scene::canonical_patterns(only))?;
+    Ok(h.finalize())
+}
+pub(crate) fn revision(file_key: blake3::Hash, source: Option<&Path>) -> Result<blake3::Hash> {
     let Some(path) = source else {
         return Ok(file_key);
     };
@@ -117,12 +123,8 @@ impl Session {
         only: &[String],
         no_cache: bool,
     ) -> Result<(Rc<Model>, bool)> {
-        extension(path, "qw")?;
-        let bytes = fs::read(path).with_context(|| path.display().to_string())?;
-        let mut h = blake3::Hasher::new();
-        h.update(blake3::hash(&bytes).as_bytes());
-        serde_json::to_writer(&mut h, &crate::scene::canonical_patterns(only))?;
-        let file_key = h.finalize();
+        let bytes = crate::project::bytes(path)?;
+        let file_key = file_key(&bytes, only)?;
         if let Some(idx) = self
             .models
             .iter()
@@ -261,6 +263,7 @@ impl Session {
                         probe: probe.as_deref(),
                         limit: options.limit,
                         region: None,
+                        isolate: None,
                     },
                 )?;
             }

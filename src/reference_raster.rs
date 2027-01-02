@@ -19,6 +19,7 @@ pub struct Sample {
     pub face: u32,
     pub object: u32,
     pub vertex: u32,
+    pub barycentric: Vec3,
     pub depth: f32,
 }
 
@@ -136,6 +137,7 @@ pub fn selected(
                         color,
                         object: index as u32,
                         vertex: vertex as u32,
+                        barycentric: t,
                         depth: z as f32,
                     });
                 }

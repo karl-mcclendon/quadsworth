@@ -19,13 +19,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Target {
     node: usize,
+    #[schemars(with = "[f64; 3]")]
     to: DVec3,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Link {
     a: usize,
@@ -35,17 +36,20 @@ struct Link {
     #[serde(default)]
     cable: bool,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Surface {
     name: String,
+    #[schemars(with = "Option<[f32; 3]>")]
     color: Option<Vec3>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settle {
+    #[schemars(with = "Vec<[f64; 3]>")]
     points: Vec<DVec3>,
+    #[schemars(with = "Vec<[f64; 3]>")]
     rest: Vec<DVec3>,
     triangles: Vec<[usize; 3]>,
     links: Vec<Link>,
@@ -65,6 +69,7 @@ pub struct Settle {
     stretch: f64,
     bend: f64,
     memory: f64,
+    #[schemars(with = "[f64; 3]")]
     gravity: DVec3,
     damping: f64,
     dt: f64,
@@ -628,6 +633,7 @@ impl Settle {
                     "collapsed surface face"
                 );
             }
+            crate::crossings::Guard::check_result(&m)?;
             parts.insert(s.name.clone(), m);
         }
         summary.max_error_mm = result.error;

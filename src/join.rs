@@ -1,36 +1,33 @@
+mod local;
+mod volume;
 use crate::{mesh::Mesh, scene::Objects};
 use anyhow::{Context, Result, ensure};
 use glam::Vec3;
 use std::collections::BTreeSet;
+pub(crate) use volume::Volume;
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, clap::Args)]
+#[derive(schemars::JsonSchema, serde::Serialize, serde::Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
-#[group(id = "JoinArgs")]
 pub struct Join {
     pub name: String,
-    #[arg(long, help = "Sampling grid spacing in millimeters")]
+    #[serde(default)]
+    pub localized: bool,
+    #[serde(default)]
+    pub subtract: bool,
     pub cell: f32,
-    #[arg(long, help = "Width of the smooth union in millimeters")]
     pub blend: f32,
-    #[arg(
-        long,
-        help = "Blend width in mm at the center of the transition region"
-    )]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_blend: Option<f32>,
-    #[arg(long, help = "Fairing passes within a positive blend band (default 4)")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fair: Option<u16>,
-    #[arg(long, help = "Maximum fairing displacement in mm, default one cell")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_shift: Option<f32>,
-    #[arg(long, value_parser=crate::mesh::parse_vec,allow_hyphen_values=true,help="Center X,Y,Z of the optional transition region in mm")]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<[f32; 3]>")]
     pub center: Option<Vec3>,
-    #[arg(long, value_parser=crate::mesh::parse_vec,allow_hyphen_values=true,help="Ellipsoid radii X,Y,Z in mm, fading to zero at the boundary")]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<[f32; 3]>")]
     pub radii: Option<Vec3>,
-    #[arg(required=true,num_args=2..)]
     pub objects: Vec<String>,
 }
 
@@ -276,7 +273,7 @@ impl Grid {
         Ok(())
     }
 
-    fn resolve_ambiguities(&mut self) -> Result<()> {
+    fn resolve_ambiguities(&mut self, distance_unit: f32) -> Result<()> {
         let [nx, ny, nz] = self.dims;
         let stride = nx * ny;
         let corners = [
@@ -295,7 +292,7 @@ impl Grid {
                 for y in 0..ny - 1 {
                     let row = nx * (y + ny * z);
                     for i in row..row + nx - 1 {
-                        if self.data[i].d.abs() > 1.8 {
+                        if self.data[i].d.abs() > 1.8 * distance_unit {
                             continue;
                         }
                         let neg = self.data[i].d < 0.;
@@ -312,7 +309,7 @@ impl Grid {
                             } else {
                                 q
                             };
-                            self.data[target].d = 0.01;
+                            self.data[target].d = 0.01 * distance_unit;
                             changes += 1;
                             break;
                         }
@@ -328,7 +325,8 @@ impl Grid {
                             } else {
                                 q
                             };
-                            self.data[target].d = if pair == mask { 0.01 } else { -0.01 };
+                            self.data[target].d =
+                                distance_unit * if pair == mask { 0.01 } else { -0.01 };
                             changes += 1;
                         }
                     }
@@ -341,8 +339,8 @@ impl Grid {
         anyhow::bail!("ambiguous grid corners, reduce cell size")
     }
 
-    fn extract(mut self, op: &Join) -> Result<Mesh> {
-        self.resolve_ambiguities()?;
+    fn extract(mut self, fair: Option<&Join>, distance_unit: f32) -> Result<Mesh> {
+        self.resolve_ambiguities(distance_unit)?;
         let [nx, ny, nz] = self.dims;
         let strides = [1, nx, nx * ny];
         let mut ids = vec![u32::MAX; self.data.len()];
@@ -397,7 +395,7 @@ impl Grid {
                     m.p.push(self.origin + (cell + pos / count) * self.cell);
                     m.colors.push((color / count).clamp(Vec3::ZERO, Vec3::ONE));
                     m.mask.push((mask / count).clamp(0., 1.));
-                    if op.passes() > 0 {
+                    if fair.is_some() {
                         weights.push(weight / (255. * count));
                     }
                     for axis in 0..3 {
@@ -422,7 +420,7 @@ impl Grid {
             }
         }
         relax(&mut m);
-        if op.passes() > 0 {
+        if let Some(op) = fair {
             op.fair_seam(&mut m, weights)?;
         }
         m.check()?;
@@ -575,12 +573,24 @@ impl Join {
                 .with_context(|| format!("unknown object {name}"))?;
             ensure!(
                 m.marks.is_empty(),
-                "join changes topology; remove marks on {name} first"
+                "join changes topology; use an unmark edit on {name} first"
             );
             closed(m).with_context(|| format!("join input {name}"))?;
             let [a, b] = m.bounds();
             lo = lo.min(a);
             hi = hi.max(b);
+        }
+        ensure!(
+            !self.subtract || self.localized,
+            "subtraction requires localized remeshing"
+        );
+        if self.localized {
+            let result = local::join(objects, self)?;
+            for name in &self.objects {
+                objects.remove(name);
+            }
+            objects.insert(self.name.clone(), result);
+            return Ok(());
         }
         let k = self.blend / self.cell;
         let max_k = k.max(self.local_blend.unwrap_or(self.blend) / self.cell);
@@ -618,7 +628,8 @@ impl Join {
             grid.add(&objects[name], k, self)
                 .with_context(|| format!("sampling {name}"))?;
         }
-        let result = grid.extract(self)?;
+        let result = grid.extract((self.passes() > 0).then_some(self), 1.)?;
+        crate::crossings::Guard::check_result(&result)?;
         for name in &self.objects {
             objects.remove(name);
         }
@@ -650,6 +661,8 @@ mod tests {
     fn join() -> Join {
         Join {
             name: "body".into(),
+            localized: false,
+            subtract: false,
             objects: vec!["a".into(), "b".into()],
             cell: 0.4,
             blend: 2.,
@@ -658,6 +671,89 @@ mod tests {
             max_shift: None,
             center: None,
             radii: None,
+        }
+    }
+    #[test]
+    fn local_remesh_preserves_distant_facets_and_attributes() {
+        let original = pair(3.);
+        let mut op = join();
+        op.localized = true;
+        op.blend = 1.25;
+        op.fair = Some(4);
+        let mut parts = original.clone();
+        op.run(&mut parts).unwrap();
+        let result = &parts["body"];
+        assert_eq!(probe::audit(&parts)["findings"], serde_json::json!({}));
+        let facets = |m: &Mesh| {
+            m.f.iter()
+                .filter_map(|&f| {
+                    let p = f.map(|i| m.p[i as usize]);
+                    p.iter().all(|v| v.x.abs() > 4.).then(|| {
+                        f.map(|i| {
+                            let j = i as usize;
+                            (
+                                m.p[j].to_array().map(f32::to_bits),
+                                m.colors[j].to_array().map(f32::to_bits),
+                                m.mask[j].to_bits(),
+                            )
+                        })
+                    })
+                })
+                .collect::<BTreeSet<_>>()
+        };
+        let expected = original.values().flat_map(facets).collect::<BTreeSet<_>>();
+        assert!(!expected.is_empty());
+        assert_eq!(facets(result), expected);
+        assert!(result.mask.iter().any(|w| *w > 0.1 && *w < 0.9));
+        for (&w, c) in result.mask.iter().zip(&result.colors) {
+            assert!(c.abs_diff_eq(Vec3::X.lerp(Vec3::Z, w), 1e-4));
+        }
+        let mut replay = original.clone();
+        op.run(&mut replay).unwrap();
+        assert_eq!(result.p, replay["body"].p);
+        assert_eq!(result.f, replay["body"].f);
+    }
+    #[test]
+    fn local_cut_reverses_the_inner_wall() {
+        let mut parts = pair(3.);
+        let mut op = join();
+        op.localized = true;
+        op.subtract = true;
+        op.cell = 0.28;
+        op.blend = 1.;
+        op.run(&mut parts).unwrap();
+        let m = &parts["body"];
+        assert!(m.p.iter().any(|p| p.distance(Vec3::X * -2.) < 0.35));
+        assert!(m.p.iter().all(|p| p.x < 0.8));
+        assert_eq!(probe::audit(&parts)["findings"], serde_json::json!({}));
+    }
+    #[test]
+    fn localized_join_fails_atomically_on_bad_attachment() {
+        let mut op = join();
+        op.localized = true;
+        let mut parts = pair(3.);
+        for f in &mut parts.get_mut("b").unwrap().f {
+            f.swap(0, 1);
+        }
+        assert!(
+            op.run(&mut parts)
+                .unwrap_err()
+                .to_string()
+                .contains("winding")
+        );
+        let mut parts = pair(3.);
+        let mut far = parts["a"].clone();
+        for p in &mut far.p {
+            p.y += 60.;
+        }
+        parts.insert("detached".into(), far);
+        op.objects.push("detached".into());
+        let original = parts.clone();
+        assert!(op.run(&mut parts).is_err());
+        assert_eq!(parts.len(), 3);
+        for (id, m) in parts {
+            assert_eq!(m.p, original[&id].p);
+            assert_eq!(m.f, original[&id].f);
         }
     }
     #[test]

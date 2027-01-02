@@ -5,13 +5,17 @@ use glam::Vec3;
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::PathBuf};
 
-#[derive(Deserialize, Default)]
+#[derive(schemars::JsonSchema, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Region {
     pub pin: Option<PathBuf>,
+    #[schemars(with = "Option<[f32; 3]>")]
     pub center_mm: Option<Vec3>,
+    #[schemars(with = "Option<[f32; 3]>")]
     pub radii_mm: Option<Vec3>,
+    #[schemars(with = "Option<[f32; 3]>")]
     color_min: Option<Vec3>,
+    #[schemars(with = "Option<[f32; 3]>")]
     color_max: Option<Vec3>,
     mask_min: Option<f32>,
     #[serde(skip)]

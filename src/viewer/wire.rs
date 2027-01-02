@@ -124,6 +124,16 @@ fn browser<S: Read + Write>(ws: &mut WebSocket<S>, live: &Live) -> Result<()> {
         let m = receive(ws)?;
         ensure!(m.len() < 4_000_000, "state too large");
         let mut body: Value = serde_json::from_str(m.to_text()?)?;
+        if let Some(name) = body["variant"].as_str() {
+            let scene = live.scene.read().unwrap();
+            if name.is_empty()
+                || scene.manifest["variants"]
+                    .as_array()
+                    .is_some_and(|v| v.iter().any(|n| n == name))
+            {
+                *live.variant.lock().unwrap() = name.to_owned();
+            }
+        }
         if body["state"].is_object() {
             *live.state.lock().unwrap() = body["state"].take();
         }
@@ -182,6 +192,7 @@ pub(super) fn handle(req: Request, live: &Live) -> Result<()> {
         }
         "" => ("text/html; charset=utf-8", include_bytes!("index.html")),
         "viewer.css" => ("text/css", include_bytes!("viewer.css")),
+        "rig.js" => ("text/javascript", include_bytes!("rig.js")),
         "viewer.js" => ("text/javascript", include_bytes!("viewer.js")),
         "studio.js" => ("text/javascript", include_bytes!("studio.js")),
         "three.js" => ("text/javascript", include_bytes!("three.js.gz")),

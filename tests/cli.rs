@@ -31,16 +31,18 @@ fn non_destructive_sculpt() {
     let ok = |line: &str| run(line, true);
     let base = ok("new a.qw --segments 128");
     assert_eq!(base["triangles"], 16128);
-    let mut project: Value = serde_json::from_slice(&fs::read(dir.join("a.qw")).unwrap()).unwrap();
-    assert_eq!(project["version"], 3);
+    let mut project: Value =
+        serde_json::from_slice(&fs::read(dir.join("a.qw/project.json")).unwrap()).unwrap();
+    assert_eq!(project["version"], 5);
     assert!(project.get("marks").is_none() && project.get("frame").is_none());
     project["version"] = 2.into();
-    fs::write(dir.join("obsolete.qw"), project.to_string()).unwrap();
+    fs::create_dir(dir.join("obsolete.qw")).unwrap();
+    fs::write(dir.join("obsolete.qw/project.json"), project.to_string()).unwrap();
     run("inspect obsolete.qw", false);
     run("new a.qw", false);
-    ok("mark a.qw pole front:512,512");
+    ok(r#"apply a.qw [{"mark":{"name":"pole","at":"front:512,512"}}]"#);
     let pole = ok("pick a.qw pole")["hit"]["point"][2].as_f64().unwrap();
-    ok("stroke a.qw mask --at pole --radius 14 --amount 1");
+    ok(r#"apply a.qw [{"stroke":{"brush":"mask","at":"pole","radius":14,"amount":1}}]"#);
     fs::write(
         dir.join("retired.json"),
         r#"[{"brush":"grab","at":"pole","radius":20,"delta":"0,0,3"}]"#,
@@ -63,30 +65,30 @@ fn non_destructive_sculpt() {
     ok("apply a.qw smooth.json");
     let depth = || ok("pick a.qw pole")["hit"]["point"][2].as_f64().unwrap();
     assert_eq!(pole, depth());
-    ok("clear a.qw");
-    ok(r#"solve a.qw --support 22,22,22 {"at":"pole","z":53}"#);
+    ok(r#"apply a.qw [{"clear":{}}]"#);
+    ok(r#"apply a.qw [{"solve":{"support":[22,22,22],"constraints":[{"at":"pole","z":53}]}}]"#);
     assert!((depth() - pole - 3.).abs() < 0.001);
     ok("undo a.qw");
     assert_eq!(pole, depth());
     ok("redo a.qw");
     assert!((depth() - pole - 3.).abs() < 0.001);
     ok("undo a.qw");
-    ok("mark a.qw ridge front:512,582");
+    ok(r#"apply a.qw [{"mark":{"name":"ridge","at":"front:512,582"}}]"#);
     run("redo a.qw", false);
     ok(
-        "stroke a.qw crease --at ridge --via front:512,590 --to front:512,620 --radius 6 --amount 0.3",
+        r#"apply a.qw [{"stroke":{"brush":"smooth","at":"ridge","via":["front:512,590"],"to":"front:512,620","radius":6,"amount":0.3}}]"#,
     );
-    assert_eq!(ok("density a.qw 256")["triangles"], 65024);
+    assert_eq!(ok(r#"apply a.qw [{"density":256}]"#)["triangles"], 65024);
     assert_eq!(ok("undo a.qw")["triangles"], 16128);
-    let state = fs::read(dir.join("a.qw")).unwrap();
-    fs::write(dir.join("bad.json"),r#"[{"stroke":{"brush":"inflate","at":"pole","amount":1,"radius":15}},{"stroke":{"brush":"smooth","at":"missing","radius":9,"amount":0.2}}]"#).unwrap();
+    let state = fs::read(dir.join("a.qw/project.json")).unwrap();
+    fs::write(dir.join("bad.json"),r#"[{"stroke":{"brush":"smooth","at":"pole","amount":1,"radius":15}},{"stroke":{"brush":"smooth","at":"missing","radius":9,"amount":0.2}}]"#).unwrap();
     run("apply a.qw bad.json", false);
     run(
-        "stroke a.qw grab --at point --radius -1 --delta 1,2,3",
+        r#"apply a.qw [{"stroke":{"brush":"grab","at":"point","radius":-1,"delta":[1,2,3]}}]"#,
         false,
     );
     run("pick a.qw front:0,0", false);
-    assert_eq!(state, fs::read(dir.join("a.qw")).unwrap());
+    assert_eq!(state, fs::read(dir.join("a.qw/project.json")).unwrap());
     ok("export a.qw a.glb");
     let data = fs::read(dir.join("a.glb")).unwrap();
     assert_eq!(&data[0..4], b"glTF");
@@ -98,22 +100,16 @@ fn non_destructive_sculpt() {
     assert_eq!(ok("inspect imported.qw")["triangles"], 16128);
     run("export imported.qw a.glb", false);
     ok("fork imported.qw variant.qw");
-    let source = fs::read(dir.join("imported.qw")).unwrap();
+    let source = fs::read(dir.join("imported.qw/project.json")).unwrap();
     let mut jobs: Vec<_> = ["variant.qw", "a.qw"]
         .iter()
         .map(|project| {
             Command::new(env!("CARGO_BIN_EXE_quadsworth"))
                 .current_dir(&dir)
                 .args([
-                    "sphere",
+                    "apply",
                     project,
-                    "insert",
-                    "--center",
-                    "0,0,43",
-                    "--radius",
-                    "12",
-                    "--segments",
-                    "64",
+                    r#"[{"sphere":{"name":"insert","center":[0,0,43],"radius":12,"segments":64}}]"#,
                 ])
                 .stdout(std::process::Stdio::null())
                 .spawn()
@@ -123,7 +119,10 @@ fn non_destructive_sculpt() {
     for job in &mut jobs {
         assert!(job.wait().unwrap().success());
     }
-    assert_eq!(source, fs::read(dir.join("imported.qw")).unwrap());
+    assert_eq!(
+        source,
+        fs::read(dir.join("imported.qw/project.json")).unwrap()
+    );
     assert!(ok("inspect imported.qw")["objects"]["insert"].is_null());
     assert_eq!(
         ok("pick variant.qw front:512,512 front:521,503 --object insert")["hits"]
@@ -144,7 +143,7 @@ fn non_destructive_sculpt() {
     );
     fs::write(dir.join("finish.json"),r#"[
         {"paint":{"object":"insert","center":[0,0,55],"stops":[[0,[0.9,0.4,0.0]],[5,[0.2,0.1,0.0]]],"band":[2,4],"striation":[12,0.4,42]}},
-        {"translate":{"object":"insert","delta":[-2,0,0]}},
+        {"transform":{"objects":["insert"],"scale":[1,1,1],"translate":[-2,0,0]}},
         {"mirror":{"object":"insert","name":"copy"}}
     ]"#).unwrap();
     ok("apply variant.qw finish.json");
@@ -166,12 +165,79 @@ fn non_destructive_sculpt() {
 }
 
 #[test]
+fn project_directories_own_their_checkpoints() {
+    let dir = std::env::temp_dir().join(format!("quadsworth-project-{}", std::process::id()));
+    let run = runner(&dir);
+    run("new broken.qw --segments 3", false);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    run("new a.qw --segments 32", true);
+    let cache = dir.join("a.qw/cache");
+    let entries = || {
+        fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|ext| ext == "qwc"))
+            .collect::<Vec<_>>()
+    };
+    let first = entries().pop().unwrap();
+    run("fork a.qw b.qw", true);
+    assert!(
+        dir.join("b.qw/cache")
+            .join(first.file_name().unwrap())
+            .is_file()
+    );
+    run(r#"apply a.qw [{"density":64}]"#, true);
+    let old = entries().into_iter().find(|p| p != &first).unwrap();
+    run("undo a.qw", true);
+    assert!(old.exists());
+    run(r#"apply a.qw [{"density":16}]"#, true);
+    assert!(!old.exists());
+    fs::File::options()
+        .write(true)
+        .open(&first)
+        .unwrap()
+        .set_len(128 * 1024 * 1024)
+        .unwrap();
+    run("inspect a.qw --no-cache", true);
+    assert!(first.exists());
+    let info = run("inspect a.qw --cache-info", true);
+    assert_eq!(info["cache"]["status"], "hit");
+    assert_eq!(info["cache"]["usage"]["pruned"], 1);
+    assert_eq!(info["cache"]["usage"]["checkpoints"], 1);
+    assert_eq!(
+        info["cache"]["usage"]["bytes"],
+        entries()[0].metadata().unwrap().len()
+    );
+    assert!(!first.exists());
+    fs::remove_dir_all(&cache).unwrap();
+    assert_eq!(
+        run("inspect b.qw --cache-info", true)["cache"]["status"],
+        "hit"
+    );
+    assert_eq!(
+        run("inspect a.qw --cache-info", true)["cache"]["status"],
+        "miss"
+    );
+    fs::rename(dir.join("a.qw"), dir.join("moved.qw")).unwrap();
+    assert_eq!(
+        run("inspect moved.qw --cache-info", true)["cache"]["status"],
+        "hit"
+    );
+    assert_eq!(
+        run("inspect moved.qw", true),
+        run("inspect moved.qw --no-cache", true)
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn persistent_checkpoints() {
     let dir = std::env::temp_dir().join(format!("quadsworth-state-{}", std::process::id()));
     let run = runner(&dir);
     let info = |line: &str| run(&format!("{line} --cache-info"), true);
     let status = |line: &str| info(line)["cache"]["status"].clone();
-    let root = dir.join(".quadsworth");
+    let root = dir.join("a.qw/cache");
     assert_eq!(status("new a.qw --segments 64 --no-cache"), "disabled");
     assert!(!root.exists());
     assert_eq!(status("inspect a.qw"), "miss");
@@ -193,20 +259,27 @@ fn persistent_checkpoints() {
     assert_eq!(fs::read(&checkpoint).unwrap(), bytes);
     assert_eq!(status("inspect a.qw"), "miss");
     assert_eq!(status("inspect a.qw"), "hit");
-    assert_eq!(status("mark a.qw tip front:512,512"), "partial");
-    let update = info(r#"solve a.qw --support 22,22,22 {"at":"tip","z":53}"#);
+    assert_eq!(
+        status(r#"apply a.qw [{"mark":{"name":"tip","at":"front:512,512"}}]"#),
+        "partial"
+    );
+    let update = info(
+        r#"apply a.qw [{"solve":{"support":[22,22,22],"constraints":[{"at":"tip","z":53}]}}]"#,
+    );
     assert_eq!(update["cache"]["restored"], 1);
     assert_eq!(update["cache"]["replayed"], 1);
     assert_eq!(status("undo a.qw"), "hit");
     assert_eq!(status("redo a.qw"), "hit");
-    assert_eq!(status("density a.qw 128"), "miss");
+    assert_eq!(status(r#"apply a.qw [{"density":128}]"#), "miss");
     assert_eq!(info("inspect a.qw")["triangles"], 16128);
     assert_eq!(status("undo a.qw"), "hit");
     fs::create_dir(dir.join("sub")).unwrap();
     assert_eq!(status("fork a.qw sub/b.qw"), "hit");
     assert_eq!(status("inspect sub/b.qw"), "hit");
     assert_eq!(
-        status("sphere sub/b.qw extra --center 1,2,3 --radius 8 --segments 16"),
+        status(
+            r#"apply sub/b.qw [{"sphere":{"name":"extra","segments":16,"center":[1,2,3],"radius":8}}]"#
+        ),
         "partial"
     );
     assert_eq!(
@@ -220,9 +293,14 @@ fn persistent_checkpoints() {
         fs::read(dir.join("warm.glb")).unwrap(),
         fs::read(dir.join("replay.glb")).unwrap()
     );
-    let mut log: Value = serde_json::from_slice(&fs::read(dir.join("a.qw")).unwrap()).unwrap();
+    let mut log: Value =
+        serde_json::from_slice(&fs::read(dir.join("a.qw/project.json")).unwrap()).unwrap();
     log["history"][1]["solve"]["constraints"][0]["z"] = 55.into();
-    fs::write(dir.join("a.qw"), serde_json::to_vec(&log).unwrap()).unwrap();
+    fs::write(
+        dir.join("a.qw/project.json"),
+        serde_json::to_vec(&log).unwrap(),
+    )
+    .unwrap();
     assert_eq!(status("inspect a.qw"), "partial");
     assert_eq!(
         run("inspect a.qw", true),
@@ -235,7 +313,11 @@ fn persistent_checkpoints() {
     }
     assert_eq!(status("new other.qw --segments 16"), "miss");
     assert_eq!(status("inspect other.qw"), "hit");
-    assert_eq!(fs::read_dir(&root).unwrap().count(), 258);
+    assert!(!dir.join(".quadsworth").exists());
+    assert!(dir.join("other.qw/cache").is_dir());
+    assert!(fs::read_dir(&root).unwrap().count() > 260);
+    assert_eq!(status("inspect a.qw"), "hit");
+    assert!(fs::read_dir(&root).unwrap().count() <= 6);
     assert_eq!(fs::read(keep).unwrap(), b"keep");
     fs::remove_dir_all(&root).unwrap();
     fs::write(&root, b"occupied").unwrap();
@@ -272,11 +354,11 @@ fn relational_modeling() {
     let run = runner(&dir);
     let ok = |line: &str| run(line, true);
     ok("new model.qw --segments 128");
-    ok("mark model.qw top xyz:0,0,50");
-    ok("mark model.qw side xyz:19,0,46");
-    let path = dir.join("model.qw");
+    ok(r#"apply model.qw [{"mark":{"name":"top","at":"xyz:0,0,50"}}]"#);
+    ok(r#"apply model.qw [{"mark":{"name":"side","at":"xyz:19,0,46"}}]"#);
+    let path = dir.join("model.qw/project.json");
     let original = fs::read(&path).unwrap();
-    let solve = r#"solve model.qw --support 38,28,30 --mirror {"at":"top","z":51} {"at":"side","relative_to":"top","x":20,"z":-4}"#;
+    let solve = r#"apply model.qw [{"solve":{"support":[38,28,30],"mirror":true,"constraints":[{"at":"top","z":51},{"at":"side","relative_to":"top","x":20,"z":-4}]}}]"#;
     let preview = ok(&format!("{solve} --dry-run --cache-info"));
     assert_eq!(preview["dry_run"], true);
     assert_eq!(preview["cache"]["stored"], false);
@@ -294,23 +376,23 @@ fn relational_modeling() {
     );
     assert_eq!(original, fs::read(&path).unwrap());
     run(
-        r#"solve model.qw --support 28,28,28 --pin top {"at":"top","z":52}"#,
+        r#"apply model.qw [{"solve":{"support":[28,28,28],"pins":["top"],"constraints":[{"at":"top","z":52}]}}]"#,
         false,
     );
     run(
-        r#"solve model.qw --support 28,28,28 --mirror {"at":"top","x":1}"#,
+        r#"apply model.qw [{"solve":{"support":[28,28,28],"mirror":true,"constraints":[{"at":"top","x":1}]}}]"#,
         false,
     );
     run(
-        r#"solve model.qw --support 5,5,5 {"at":"top","z":50} {"at":"top","z":52}"#,
+        r#"apply model.qw [{"solve":{"support":[5,5,5],"constraints":[{"at":"top","z":50},{"at":"top","z":52}]}}]"#,
         false,
     );
     run(
-        r#"solve model.qw --support 5,5,5 {"at":"top","x":35}"#,
+        r#"apply model.qw [{"solve":{"support":[5,5,5],"constraints":[{"at":"top","x":35}]}}]"#,
         false,
     );
     run(
-        r#"solve model.qw --support 5,5,5 {"at":"top","zz":35}"#,
+        r#"apply model.qw [{"solve":{"support":[5,5,5],"constraints":[{"at":"top","zz":35}]}}]"#,
         false,
     );
     assert_eq!(original, fs::read(&path).unwrap());
@@ -328,9 +410,15 @@ fn relational_modeling() {
     assert_eq!(before[0][1], Value::Null);
     assert_eq!(before[2][1], 50.);
     fs::write(dir.join("curve.json"),r#"[{"profile":{"section":{"along":[1,0,0],"normal":[0,0,1]},"knots":[[-20,46],[0,48],[20,46]],"width":12,"depth":20,"blend":8}}]"#).unwrap();
-    let curve = "profile model.qw --along 1,0,0 --normal 0,0,1 --knot -20,46 --knot 0,48 --knot 20,46 --width 12 --depth 20 --blend 8";
-    run(&format!("{curve} --tolerance 0.00001"), false);
-    let trial = ok(&format!("{curve} --dry-run --tolerance 0.5"));
+    let curve = r#"apply model.qw [{"profile":{"section":{"along":[1,0,0],"normal":[0,0,1]},"knots":[[-20,46],[0,48],[20,46]],"width":12,"depth":20,"blend":8}}]"#;
+    run(
+        &curve.replace(r#""width":12"#, r#""width":12,"tolerance":0.00001"#),
+        false,
+    );
+    let trial = ok(&format!(
+        "{} --dry-run",
+        curve.replace(r#""width":12"#, r#""width":12,"tolerance":0.5"#)
+    ));
     let recipe = ok("apply model.qw curve.json --dry-run");
     assert_eq!(trial["deformations"], recipe["deformations"]);
     assert!(trial["deformations"]["3"]["max_error_mm"].as_f64().unwrap() < 0.5);
@@ -347,7 +435,9 @@ fn relational_modeling() {
         "section model.qw --along 1,0,0 --normal 1,0,0 --start 0 --end 1",
         false,
     );
-    ok("sphere model.qw other --center 0,0,60 --radius 5 --segments 32");
+    ok(
+        r#"apply model.qw [{"sphere":{"name":"other","segments":32,"center":[0,0,60],"radius":5}}]"#,
+    );
     let distance = ok("measure model.qw top xyz:0,0,55 --to-object other");
     assert!((distance["measurement"]["distance_mm"].as_f64().unwrap() - 7.).abs() < 0.001);
     fs::remove_dir_all(&dir).unwrap();
@@ -434,18 +524,20 @@ fn persistent_clearance() {
     let dir = std::env::temp_dir().join(format!("quadsworth-clearance-{}", std::process::id()));
     let run = runner(&dir);
     let ok = |line: &str| run(line, true);
-    let path = dir.join("a.qw");
+    let path = dir.join("a.qw/project.json");
     let gap = |v: Value, name: &str| v["clearances"][name]["after_mm"].as_f64().unwrap();
     let low = |v: Value, name: &str| v["objects"][name]["bounds_mm"][0][2].as_f64().unwrap();
     ok("new a.qw --segments 64 --radius 10");
-    ok("sphere a.qw cover --center 0,0,11 --radius 2 --segments 32");
-    ok("sphere a.qw cap --center 0,0,14 --radius 1 --segments 32");
+    ok(r#"apply a.qw [{"sphere":{"name":"cover","segments":32,"center":[0,0,11],"radius":2}}]"#);
+    ok(r#"apply a.qw [{"sphere":{"name":"cap","segments":32,"center":[0,0,14],"radius":1}}]"#);
     let state = fs::read(&path).unwrap();
-    let place = "clearance a.qw seat --objects cover --against base --along 0,0,1 --gap 1.5 --fit";
+    let place = r#"apply a.qw [{"clearance":{"name":"seat","objects":["cover"],"against":["base"],"along":[0,0,1],"gap":1.5,"fit":true}}]"#;
     let trial = ok(&format!("{place} --dry-run"));
     assert!((gap(trial, "seat") - 1.5).abs() < 0.001);
     assert_eq!(state, fs::read(&path).unwrap());
-    ok("clearance a.qw button --objects cap --against cover --along 0,0,1 --gap 0.5");
+    ok(
+        r#"apply a.qw [{"clearance":{"name":"button","objects":["cap"],"against":["cover"],"along":[0,0,1],"gap":0.5}}]"#,
+    );
     ok(place);
     let start = ok("inspect a.qw");
     assert_eq!(start, ok("inspect a.qw --no-cache"));
@@ -453,7 +545,7 @@ fn persistent_clearance() {
     assert!((low(start, "cap") - 16.).abs() < 0.001);
     fs::write(
         dir.join("up.json"),
-        r#"[{"translate":{"object":"base","delta":[0,0,3]}}]"#,
+        r#"[{"transform":{"objects":["base"],"scale":[1,1,1],"translate":[0,0,3]}}]"#,
     )
     .unwrap();
     ok("apply a.qw up.json");
@@ -462,30 +554,33 @@ fn persistent_clearance() {
     assert!((low(raised.clone(), "cap") - 19.).abs() < 0.001);
     assert_eq!(raised, ok("inspect a.qw --no-cache"));
     let state = fs::read(&path).unwrap();
-    run(&format!("{place} --limit 1"), false);
     run(
-        "clearance a.qw bad --objects base --against cap --along 0,0,-1 --gap 0.3",
+        &place.replace(r#""fit":true"#, r#""fit":true,"limit":1"#),
         false,
     );
     run(
-        "clearance a.qw bad --objects base --against base --along 0,0,-1 --gap 1",
+        r#"apply a.qw [{"clearance":{"name":"bad","objects":["base"],"against":["cap"],"along":[0,0,-1],"gap":0.3}}]"#,
         false,
     );
     run(
-        "clearance a.qw bad --objects cover --against base --along 0,0,1 --gap 1 --low 200,200,200",
+        r#"apply a.qw [{"clearance":{"name":"bad","objects":["base"],"against":["base"],"along":[0,0,-1],"gap":1}}]"#,
         false,
     );
-    run("release a.qw typo", false);
+    run(
+        r#"apply a.qw [{"clearance":{"name":"bad","objects":["cover"],"against":["base"],"along":[0,0,1],"gap":1,"low":[200,200,200]}}]"#,
+        false,
+    );
+    run(r#"apply a.qw [{"release":{"name":"typo"}}]"#, false);
     assert_eq!(state, fs::read(&path).unwrap());
     ok("fork a.qw fork.qw");
-    ok("release fork.qw seat");
+    ok(r#"apply fork.qw [{"release":{"name":"seat"}}]"#);
     assert!((low(ok("inspect fork.qw"), "cover") - 9.).abs() < 0.001);
-    ok("release a.qw seat");
+    ok(r#"apply a.qw [{"release":{"name":"seat"}}]"#);
     assert!((low(ok("inspect a.qw"), "cover") - 9.).abs() < 0.001);
     ok("undo a.qw");
     assert!((low(ok("inspect a.qw"), "cover") - 14.5).abs() < 0.001);
     ok("redo a.qw");
-    ok("release a.qw button");
+    ok(r#"apply a.qw [{"release":{"name":"button"}}]"#);
     assert!(ok("inspect a.qw").get("clearances").is_none());
     fs::remove_dir_all(&dir).unwrap();
 }
@@ -496,8 +591,8 @@ fn localized_clearance_and_smooth_join() {
     let run = runner(&dir);
     let ok = |line: &str| run(line, true);
     ok("new part.qw --radius 5 --segments 32");
-    ok("sphere part.qw lug --center 6,0,0 --radius 4 --segments 32");
-    let join = "join part.qw shell base lug --cell 0.4 --blend 1.5";
+    ok(r#"apply part.qw [{"sphere":{"name":"lug","segments":32,"center":[6,0,0],"radius":4}}]"#);
+    let join = r#"apply part.qw [{"join":{"name":"shell","objects":["base","lug"],"cell":0.4,"blend":1.5}}]"#;
     ok(&format!("{join} --dry-run"));
     assert_eq!(ok("audit part.qw")["audit"]["checked"], 2);
     ok(join);
@@ -514,12 +609,12 @@ fn localized_clearance_and_smooth_join() {
     );
     fs::write(dir.join("plate.json"),r#"[{"loft":{"name":"panel","steps":32,"around":32,"color":[0,1,0],"rows":[[[-12,8,5],[12,8,5]],[[-12,-8,5],[12,-8,5]]]}}]"#).unwrap();
     ok("apply part.qw plate.json");
-    let set = "clearance part.qw pass --objects panel --against shell --along 0,0,1 --gap 1 --radius 3 --low -4,-4,0 --high 4,4,10";
+    let set = r#"apply part.qw [{"clearance":{"name":"pass","objects":["panel"],"against":["shell"],"along":[0,0,1],"gap":1,"radius":3,"low":[-4,-4,0],"high":[4,4,10]}}]"#;
     let v = ok(set);
     assert!(v["clearances"]["pass"]["after_mm"].as_f64().unwrap() >= 0.999);
     let count = v["clearances"]["pass"]["moved_vertices"].as_u64().unwrap();
     assert!(count > 0 && count < 1089);
-    ok(&set.replace("--gap 1 ", "--gap 2 "));
+    ok(&set.replace(r#""gap":1,"#, r#""gap":2,"#));
     let info = ok("inspect part.qw");
     assert!(info["clearances"]["pass"]["after_mm"].as_f64().unwrap() >= 1.999);
     assert_eq!(info["objects"]["panel"]["bounds_mm"][0][2], 5.);
@@ -554,8 +649,8 @@ fn compare_registered_views_without_changing_geometry() {
     writer.finish().unwrap();
     fs::write(dir.join("ref.png"), &image).unwrap();
     ok("new ball.qw --radius 20");
-    ok("mark ball.qw tip xyz:0,0,20");
-    let before = fs::read(dir.join("ball.qw")).unwrap();
+    ok(r#"apply ball.qw [{"mark":{"name":"tip","at":"xyz:0,0,20"}}]"#);
+    let before = fs::read(dir.join("ball.qw/project.json")).unwrap();
     ok("reference add set.qref first ref.png --origin 55,50 --scale 1");
     run("reference add set.qref first ref.png", false);
     ok("reference mark set.qref first tip 50,50");
@@ -626,7 +721,7 @@ fn compare_registered_views_without_changing_geometry() {
     assert_eq!(fs::read(dir.join("ref.png")).unwrap(), image);
     fs::write(dir.join("ref.png"), "changed").unwrap();
     run("compare ball.qw set.qref first", false);
-    assert_eq!(fs::read(dir.join("ball.qw")).unwrap(), before);
+    assert_eq!(fs::read(dir.join("ball.qw/project.json")).unwrap(), before);
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -673,7 +768,7 @@ fn internal_features_distinguish_edits_with_identical_outlines() {
     .unwrap();
     fs::write(
         dir.join("move.json"),
-        r#"[{"translate":{"object":"wire","delta":[0,-2,0]}}]"#,
+        r#"[{"transform":{"objects":["wire"],"scale":[1,1,1],"translate":[0,-2,0]}}]"#,
     )
     .unwrap();
     ok("apply part.qw move.json");
@@ -744,6 +839,44 @@ fn textured_layout_roundtrip() {
     }
     let imported = ok("new imported.qw --from a.glb");
     assert_eq!(original["triangles"], imported["triangles"]);
+    ok("retopo a.qw game.qw --target 240");
+    let detail = serde_json::json!({"rules":[{"objects":["base"],"fiber":{"secondary":0.3,"shift_deg":4.0,"backlight":0.5},"micro":{"axis":[0,1,0],"period_mm":1.0,"contrast":0.2,"slope":0.12}}]});
+    fs::write(d.join("finish.json"), detail.to_string()).unwrap();
+    ok("bake a.qw game.qw maps --layout layout.json --size 128 --focus base --plan finish.json");
+    let bindings: Value =
+        serde_json::from_slice(&fs::read(d.join("maps/bindings.json")).unwrap()).unwrap();
+    assert_eq!(bindings["parts"]["base"]["material"], "Metal");
+    let baked = fs::read(d.join("maps/model.glb")).unwrap();
+    let end = 20 + u32::from_le_bytes(baked[12..16].try_into().unwrap()) as usize;
+    let doc: Value = serde_json::from_slice(&baked[20..end]).unwrap();
+    let attrs = &doc["meshes"][0]["primitives"][0]["attributes"];
+    for key in ["_QW_DETAIL", "_QW_AXIS"] {
+        assert_eq!(
+            doc["accessors"][attrs[key].as_u64().unwrap() as usize]["count"],
+            doc["accessors"][0]["count"]
+        );
+    }
+    assert_eq!(
+        doc["materials"][0]["extras"]["quadsworth_directional"]["micro"]["period_mm"],
+        1.
+    );
+    let ext = &doc["materials"][0]["extensions"]["KHR_materials_anisotropy"];
+    assert_eq!(ext["anisotropyTexture"]["index"], 3);
+    assert_eq!(doc["textures"].as_array().unwrap().len(), 5);
+    let extensions = &doc["materials"][0]["extensions"];
+    assert_eq!(
+        extensions["KHR_materials_specular"]["specularTexture"]["index"],
+        4
+    );
+    assert_eq!(
+        extensions["KHR_materials_sheen"]["sheenColorTexture"]["index"],
+        4
+    );
+    assert_eq!(
+        extensions["KHR_materials_sheen"]["sheenRoughnessTexture"]["index"],
+        2
+    );
+    assert!(d.join("maps/focus.png").is_file());
     let mut broken = recipe;
     broken["layers"][0]["period_mm"] = 0.into();
     fs::write(d.join("plate.json"), broken.to_string()).unwrap();
@@ -825,11 +958,11 @@ fn preflight_export_aliases_and_texture_preview() {
     run("export src.qw src.glb", true);
     run("new model.qw --from src.glb", true);
     run(
-        "sphere model.qw extra --center 0,0,35 --radius 2 --segments 16",
+        r#"apply model.qw [{"sphere":{"name":"extra","segments":16,"center":[0,0,35],"radius":2}}]"#,
         true,
     );
     let source = fs::read(dir.join("src.glb")).unwrap();
-    let project = fs::read(dir.join("model.qw")).unwrap();
+    let project = fs::read(dir.join("model.qw/project.json")).unwrap();
     #[cfg(unix)]
     {
         fs::hard_link(dir.join("src.glb"), dir.join("alias.glb")).unwrap();
@@ -860,7 +993,10 @@ fn preflight_export_aliases_and_texture_preview() {
     assert!(!dir.join("fresh.glb").exists());
     assert_eq!(fs::read(dir.join("map.png")).unwrap(), map);
     assert_eq!(fs::read(dir.join("src.glb")).unwrap(), source);
-    assert_eq!(fs::read(dir.join("model.qw")).unwrap(), project);
+    assert_eq!(
+        fs::read(dir.join("model.qw/project.json")).unwrap(),
+        project
+    );
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -870,11 +1006,11 @@ fn clearance_frame_is_shared_by_measure_and_pick() {
     let run = runner(&dir);
     run("new a.qw --radius 10 --segments 32", true);
     run(
-        "sphere a.qw cover --radius 5 --segments 32 --center 0,0,0",
+        r#"apply a.qw [{"sphere":{"name":"cover","segments":32,"radius":5,"center":[0,0,0]}}]"#,
         true,
     );
     run(
-        "clearance a.qw seat --objects cover --against base --along 1,0,0 --gap 20",
+        r#"apply a.qw [{"clearance":{"name":"seat","objects":["cover"],"against":["base"],"along":[1,0,0],"gap":20}}]"#,
         true,
     );
     for mode in ["", "--no-cache"] {
@@ -926,7 +1062,7 @@ fn audit_and_export_validate_surfaces_and_exclude_self_contacts() {
         0
     );
     run(
-        "sphere a.qw far --center 0,0,40 --radius 5 --segments 32",
+        r#"apply a.qw [{"sphere":{"name":"far","segments":32,"center":[0,0,40],"radius":5}}]"#,
         true,
     );
     fs::write(
@@ -958,7 +1094,7 @@ fn guided_tassel_replays_and_exports_at_three_resolutions() {
     });
     let write = |file: &str, value: &Value| fs::write(dir.join(file), value.to_string()).unwrap();
     ok("new a.qw --radius 10 --segments 32");
-    let project = || fs::read(dir.join("a.qw")).unwrap();
+    let project = || fs::read(dir.join("a.qw/project.json")).unwrap();
     let original = project();
     write("guide.json", &g);
     let preview = ok("groom a.qw guide.json --positions");
@@ -1046,7 +1182,7 @@ fn surface_layers_and_tracked_visibility() {
     assert_eq!(run(cmd, true), result);
     save(
         "move.json",
-        &json!([{"translate":{"object":"plate","delta":[16,0,0]}}]),
+        &json!([{"transform":{"objects":["plate"],"scale":[1,1,1],"translate":[16,0,0]}}]),
     );
     run("apply shell.qw move.json", true);
     let compare = format!("{cmd} --baseline baseline.json");
@@ -1078,10 +1214,10 @@ fn independent_retopology() {
     let run = runner(&dir);
     let ok = |line: &str| run(line, true);
     ok("new high.qw --segments 32");
-    ok("mark high.qw pole front:512,512");
+    ok(r#"apply high.qw [{"mark":{"name":"pole","at":"front:512,512"}}]"#);
     let pole = ok("pick high.qw pole")["hit"]["point"].clone();
-    ok("stroke high.qw mask --at pole --radius 12 --amount 1");
-    let original = fs::read(dir.join("high.qw")).unwrap();
+    ok(r#"apply high.qw [{"stroke":{"brush":"mask","at":"pole","radius":12,"amount":1}}]"#);
+    let original = fs::read(dir.join("high.qw/project.json")).unwrap();
     let dry = ok("retopo high.qw --target 200 --dry-run --lock-allocation");
     fs::write(dir.join("locked.json"), dry["locked_plan"].to_string()).unwrap();
     let locked = ok("retopo high.qw --target 400 --dry-run --plan locked.json");
@@ -1118,10 +1254,13 @@ fn independent_retopology() {
     let protected = ok("retopo high.qw --dry-run --target 200 --plan rules.json");
     assert_eq!(protected["budget_met"], false);
     assert_eq!(protected["triangles"], dry["source_triangles"]);
-    assert_eq!(original, fs::read(dir.join("high.qw")).unwrap());
-    fs::remove_file(dir.join("high.qw")).unwrap();
+    assert_eq!(
+        original,
+        fs::read(dir.join("high.qw/project.json")).unwrap()
+    );
+    fs::remove_dir_all(dir.join("high.qw")).unwrap();
     assert_eq!(ok("pick low.qw pole --no-cache")["hit"]["point"], pole);
-    ok("clear low.qw");
+    ok(r#"apply low.qw [{"clear":{}}]"#);
     ok("undo low.qw");
     ok("redo low.qw");
     assert_eq!(ok("audit low.qw --no-cache")["triangles"], 200);
@@ -1199,15 +1338,15 @@ fn retopo_surface_edit_and_replay() {
     assert_eq!(report["self_intersections"]["pairs"], 0);
     assert_eq!(report["correspondence"]["reversible_steps"], 360);
     let file = |name: &str| fs::read(dir.join(name)).unwrap();
-    let low = file("low.qw");
+    let low = file("low.qw/project.json");
     let data: Value = serde_json::from_slice(&low).unwrap();
     let indexed = &data["history"][0]["group"]["edits"][0]["indexed"];
     assert_eq!(indexed["surface"]["anchors"].as_array().unwrap().len(), 122);
     let restored = ok("refine hi.qw low.qw more.qw --objects base --restore 60");
     assert_eq!(restored["triangles_added"], 120);
-    let initial_size = file("more.qw").len();
+    let initial_size = file("more.qw/project.json").len();
     assert_eq!(ok("undo more.qw")["triangles"], 240);
-    assert_eq!(file("more.qw").len(), initial_size);
+    assert_eq!(file("more.qw/project.json").len(), initial_size);
     assert_eq!(ok("redo more.qw --no-cache")["triangles"], 360);
     let added =
         ok("refine hi.qw low.qw patch.qw --objects base --center 0,0,50 --radius-mm 36 --add 20");
@@ -1217,21 +1356,21 @@ fn retopo_surface_edit_and_replay() {
         "refine hi.qw patch.qw reject.qw --restore 1 --objects base",
         false,
     );
-    let patch: Value = serde_json::from_slice(&file("patch.qw")).unwrap();
+    let patch: Value = serde_json::from_slice(&file("patch.qw/project.json")).unwrap();
     let added_mesh = &patch["history"][1]["group"]["edits"][0]["replace"];
     let old = indexed["positions"].as_array().unwrap();
     assert_eq!(
         &added_mesh["positions"].as_array().unwrap()[..old.len()],
         old
     );
-    assert_eq!(low, file("low.qw"));
+    assert_eq!(low, file("low.qw/project.json"));
     let rebind = ok("refine hi.qw low.qw reb.qw --rebind --objects base --colors");
     assert_eq!(rebind["correspondence"]["reused"], 122);
     assert_eq!(rebind["triangles_added"], 0);
     fs::write(dir.join("views.json"), view.replace("px\":8", "px\":0")).unwrap();
     run("retopo hi.qw bad.qw --target 32 --views views.json", false);
     assert!(!dir.join("bad.qw").exists());
-    ok("mark hi.qw mark front:512,512");
+    ok(r#"apply hi.qw [{"mark":{"name":"mark","at":"front:512,512"}}]"#);
     run(
         "refine hi.qw low.qw stale.qw --objects base --rebind",
         false,
@@ -1242,7 +1381,7 @@ fn retopo_surface_edit_and_replay() {
         report["source_revision"].as_str().unwrap()
     ));
     assert_eq!(refresh["correspondence"]["reused"], 0);
-    let fresh: Value = serde_json::from_slice(&file("fresh.qw")).unwrap();
+    let fresh: Value = serde_json::from_slice(&file("fresh.qw/project.json")).unwrap();
     assert_eq!(
         fresh["history"][1]["group"]["edits"][0]["replace"]["positions"],
         indexed["positions"]
@@ -1265,7 +1404,7 @@ fn deformation_refinement_preserves_rest_and_gates_output() {
     ok("new src.qw --segments 32");
     ok("retopo src.qw target.qw --target 240");
     let file = |path: &str| fs::read(dir.join(path)).unwrap();
-    let base = file("target.qw");
+    let base = file("target.qw/project.json");
     let before = ok("poses target.qw --suite test.json --strict");
     let result = ok("refine src.qw target.qw refined.qw --add 36 --poses test.json");
     assert_eq!(before["checks"], result["deformation"]["before"]["checks"]);
@@ -1283,7 +1422,7 @@ fn deformation_refinement_preserves_rest_and_gates_output() {
         );
     }
     assert_eq!(ok("audit fold.qw --no-cache")["triangles"], 276);
-    let data: Value = serde_json::from_slice(&file("refined.qw")).unwrap();
+    let data: Value = serde_json::from_slice(&file("refined.qw/project.json")).unwrap();
     let original = &data["history"][0]["group"]["edits"][0]["indexed"];
     let output = &data["history"][1]["group"]["edits"][0]["replace"];
     for field in ["positions", "colors", "shading_normals"] {
@@ -1304,7 +1443,7 @@ fn deformation_refinement_preserves_rest_and_gates_output() {
         false,
     );
     assert!(!dir.join("rejected.qw").exists());
-    assert_eq!(base, file("target.qw"));
+    assert_eq!(base, file("target.qw/project.json"));
     for (key, value) in [
         ("axis", serde_json::json!([0, 0, 0])),
         ("lateral_falloff_mm", serde_json::json!([40, 30])),
@@ -1319,5 +1458,400 @@ fn deformation_refinement_preserves_rest_and_gates_output() {
         write(&bad);
         run("poses target.qw --suite test.json", false);
     }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn native_retopology_and_bake() {
+    let dir = std::env::temp_dir().join(format!("quadsworth-variants-{}", std::process::id()));
+    let run = runner(&dir);
+    run("new high.qw --segments 32 --radius 10", true);
+    let high = fs::read(dir.join("high.qw/project.json")).unwrap();
+    let variant = "high.qw/variants/240.qw";
+    run("retopo high.qw --target 240 --dry-run", true);
+    assert!(!dir.join("high.qw/variants").exists());
+    assert_eq!(run("retopo high.qw --target 240", true)["output"], variant);
+    run("retopo high.qw --target 240", false);
+    let low = fs::read(dir.join(variant).join("project.json")).unwrap();
+    let result = run("bake high.qw high.qw/variants/240.qw --size 128", true);
+    assert_eq!(result["triangles"], 240);
+    let bake = dir.join(variant).join("bake");
+    assert!(bake.join("bindings.json").is_file() && bake.join("atlas.json").is_file());
+    assert!(!bake.join("model.glb").exists());
+    assert_eq!(high, fs::read(dir.join("high.qw/project.json")).unwrap());
+    assert_eq!(
+        low,
+        fs::read(dir.join(variant).join("project.json")).unwrap()
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn independent_atlas_and_detail_transfer() {
+    let dir = std::env::temp_dir().join(format!("quadsworth-bake-{}", std::process::id()));
+    let run = runner(&dir);
+    let ok = |line: &str| run(line, true);
+    ok("new high.qw --segments 32 --radius 10");
+    ok(
+        r#"apply high.qw [{"sphere":{"name":"stud","segments":16,"center":[5.6,5.6,5.6],"radius":1}}]"#,
+    );
+    let high = fs::read(dir.join("high.qw/project.json")).unwrap();
+    let d = ok(
+        "details high.qw --candidates stud --onto base --gap-mm 2 --max-mm 4 --output reduced.qw",
+    );
+    assert_eq!(d["plan"]["rules"][0]["details"][0], "stud");
+    fs::write(dir.join("plan.json"), d["plan"].to_string()).unwrap();
+    let denied =
+        ok("details high.qw --candidates stud --onto base --gap-mm 2 --max-mm 4 --protect stud");
+    assert_eq!(denied["triangles_saved"], 0);
+    ok("retopo reduced.qw low.qw --target 240");
+    let low = fs::read(dir.join("low.qw/project.json")).unwrap();
+    let cmd = "bake high.qw low.qw result --size 128 --plan plan.json";
+    let bake = ok(cmd);
+    assert_eq!(bake["triangles"], 240);
+    assert!(bake["summary"]["detail_pixels"].as_u64().unwrap() > 0);
+    let glb = fs::read(dir.join("result/model.glb")).unwrap();
+    let asset = gltf::Gltf::from_slice(&glb).unwrap();
+    let primitive = asset.meshes().next().unwrap().primitives().next().unwrap();
+    assert!(primitive.get(&gltf::Semantic::Tangents).is_some());
+    assert_eq!(asset.textures().len(), 3);
+    let atlas = fs::read(dir.join("result/atlas.json")).unwrap();
+    assert_eq!(ok(cmd)["summary"]["reused"], 1);
+    assert_eq!(fs::read(dir.join("result/model.glb")).unwrap(), glb);
+    assert_eq!(
+        ok("bake high.qw low.qw result --size 128")["summary"]["reused"],
+        0
+    );
+    let read_report = || {
+        serde_json::from_slice::<Value>(&fs::read(dir.join("result/report.json")).unwrap()).unwrap()
+    };
+    let automatic = read_report();
+    assert_eq!(automatic["discovery"]["inferred"][0]["source"], "stud");
+    assert!(
+        automatic["objects"][0]["contributions"]["stud"]
+            .as_f64()
+            .unwrap()
+            > 0.
+    );
+    assert!(automatic["objects"][0]["subrays"].as_u64().unwrap() > 0);
+    assert!(automatic["appearance"]["samples"].as_u64().unwrap() > 0);
+    assert_eq!(automatic["source_coverage"]["visible_without_texels"], 0);
+    fs::write(dir.join("discard.json"), r#"{"discard":["stud"]}"#).unwrap();
+    ok("bake high.qw low.qw result --size 128 --baseline result --plan discard.json");
+    let excluded = read_report();
+    assert_eq!(excluded["source_coverage"]["visible_without_texels"], 1);
+    assert_eq!(excluded["source_coverage"]["objects"][0]["source"], "stud");
+    assert_eq!(excluded["summary"]["detail_pixels"], 0);
+    assert_eq!(
+        excluded["appearance"]["baseline"],
+        automatic["appearance"]["error"]
+    );
+    run(
+        "bake high.qw low.qw result --size 256 --repack --baseline result",
+        false,
+    );
+    assert_eq!(fs::read(dir.join("result/atlas.json")).unwrap(), atlas);
+    run("bake high.qw low.qw result --size 256", false);
+    assert_eq!(fs::read(dir.join("result/atlas.json")).unwrap(), atlas);
+    ok("bake reduced.qw low.qw result --size 256 --repack");
+    let report: Value =
+        serde_json::from_slice(&fs::read(dir.join("result/report.json")).unwrap()).unwrap();
+    assert_eq!(report["objects"][0]["bound"], true);
+    fs::write(dir.join("result/private"), "keep").unwrap();
+    run("bake high.qw low.qw result --size 128 --repack", false);
+    assert_eq!(fs::read(dir.join("result/private")).unwrap(), b"keep");
+    assert_eq!(fs::read(dir.join("high.qw/project.json")).unwrap(), high);
+    assert_eq!(fs::read(dir.join("low.qw/project.json")).unwrap(), low);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn grouped_bake_invalidation() {
+    let dir = std::env::temp_dir().join(format!("quadsworth-projection-{}", std::process::id()));
+    let run = runner(&dir);
+    let ok = |line: &str| run(line, true);
+    ok("new high.qw --radius 10 --segments 16");
+    ok(r#"apply high.qw [{"sphere":{"name":"side","segments":16,"center":[19,0,0],"radius":10}}]"#);
+    ok("retopo high.qw target.qw --target 240");
+    let cmd = "bake high.qw target.qw atlas --plan rules.json --size 128";
+    let write = |v: &str| fs::write(dir.join("rules.json"), v).unwrap();
+    write(r#"{"rules":[{"objects":["side"],"sources":["base","side"]}]}"#);
+    assert_eq!(ok(cmd)["summary"]["reused"], 0);
+    write(r#"{"rules":[{"objects":["side"],"sources":["base","side"],"normal_strength":0.5}]}"#);
+    assert_eq!(ok(cmd)["summary"]["reused"], 1);
+    write(
+        r#"{"rules":[{"objects":["side"],"density":2,"center_mm":[19,0,9],"radius_mm":6,"seam":true}]}"#,
+    );
+    run(cmd, false);
+    ok(&format!("{cmd} --repack"));
+    let old = fs::read(dir.join("atlas/model.glb")).unwrap();
+    write(r#"{"rules":[{"objects":["side"],"cage_mm":0.0001}]}"#);
+    run(&format!("{cmd} --repack --strict"), false);
+    assert_eq!(fs::read(dir.join("atlas/model.glb")).unwrap(), old);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn fixed_budget_bake_repair() {
+    let dir = std::env::temp_dir().join(format!("quadsworth-bake-repair-{}", std::process::id()));
+    let run = runner(&dir);
+    let ok = |line: &str| run(line, true);
+    ok("new source.qw --segments 32 --radius 12");
+    ok("retopo source.qw low.qw --target 240");
+    let low = fs::read(dir.join("low.qw/project.json")).unwrap();
+    let src = fs::read(dir.join("source.qw/project.json")).unwrap();
+    let cmd = "bake-repair source.qw low.qw maps --size 128 --target 240 --preserve-silhouette --max-normal-error-deg 15";
+    let out = ok(&format!("{cmd} --write-target improved.qw"));
+    assert_eq!(out["triangles"], 240);
+    let read = || {
+        serde_json::from_slice::<Value>(&fs::read(dir.join("maps/report.json")).unwrap()).unwrap()
+    };
+    let r = read();
+    assert_eq!(r["mip_checks"].as_array().unwrap().len(), 3);
+    assert!(r["summary"]["seam_pairs"].as_u64().unwrap() > 0);
+    assert_eq!(r["geometry"]["budget"], 240);
+    assert_eq!(r["summary"]["uncovered_faces"], 0);
+    assert_eq!(ok("audit improved.qw")["triangles"], 240);
+    let old = fs::read(dir.join("maps/model.glb")).unwrap();
+    let again = ok(cmd);
+    assert_eq!(again["summary"]["reused"], 1);
+    let verified = ok("bake-repair source.qw improved.qw alternate --size 128 --attempts 0");
+    assert_eq!(verified["target_revision"], out["target_revision"]);
+    assert_eq!(fs::read(dir.join("maps/model.glb")).unwrap(), old);
+    run(
+        "bake-repair source.qw low.qw maps --size 128 --target 200",
+        false,
+    );
+    run(&format!("{cmd} --write-target improved.qw"), false);
+    assert_eq!(fs::read(dir.join("maps/model.glb")).unwrap(), old);
+    assert_eq!(fs::read(dir.join("source.qw/project.json")).unwrap(), src);
+    assert_eq!(fs::read(dir.join("low.qw/project.json")).unwrap(), low);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn cleanup_replay_and_projection() {
+    let dir = std::env::temp_dir().join(format!("qw-cleanup-{}", std::process::id()));
+    let run = runner(&dir);
+    let ok = |line: &str| run(line, true);
+    ok("new hi.qw --segments 32 --radius 12");
+    ok("retopo hi.qw low.qw --target 240");
+    let before = ok("cleanup hi.qw low.qw --objects base");
+    let plan = serde_json::json!({"target_revision":before["target_revision"],"source_revision":before["source_revision"],"edits":[{"object":"base","finish":{"crease_deg":25,"area_weight":0.4},"relax":{"region":{"center_mm":[0,0,12],"radius_mm":9},"strength":0.4,"iterations":2,"max_move_mm":1.5,"offset_mm":0}}]});
+    fs::write(dir.join("cleanup.json"), plan.to_string()).unwrap();
+    run(
+        "cleanup hi.qw low.qw reject.qw --plan cleanup.json --target 238",
+        false,
+    );
+    assert!(!dir.join("reject.qw").exists());
+    let after = ok("cleanup hi.qw low.qw game.qw --plan cleanup.json --target 240");
+    assert_eq!(after["objects"][0]["geometry_changed"], true);
+    run("cleanup hi.qw game.qw --plan cleanup.json", false);
+    let inspect = "cleanup hi.qw game.qw --objects base --no-cache";
+    let checked = ok(inspect);
+    assert_eq!(checked["history"][0], after["plan"]);
+    assert_eq!(checked["objects"][0]["after"], after["objects"][0]["after"]);
+    ok("undo game.qw");
+    assert_eq!(
+        ok(inspect)["objects"][0]["after"],
+        before["objects"][0]["after"]
+    );
+    ok("redo game.qw");
+    assert_eq!(
+        ok(inspect)["objects"][0]["after"],
+        checked["objects"][0]["after"]
+    );
+    let cmd = "bake hi.qw game.qw atlas --size 128 --plan bake.json";
+    let change = |value: f32| {
+        fs::write(dir.join("bake.json"),serde_json::json!({"rules":[{"objects":["base"],"face_blend":value,"detail_angle_deg":70}]}).to_string()).unwrap()
+    };
+    change(0.5);
+    ok(cmd);
+    assert_eq!(ok(cmd)["summary"]["reused"], 1);
+    change(0.9);
+    assert_eq!(ok(cmd)["summary"]["reused"], 0);
+    change(-1.);
+    run(cmd, false);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn shape_recipe_reports_tradeoffs_and_replays() {
+    let dir = std::env::temp_dir().join(format!("quadsworth-shape-{}", std::process::id()));
+    let run = runner(&dir);
+    let ops: Vec<Value> = serde_json::from_str(include_str!("../examples/shape.json")).unwrap();
+    fs::write(
+        dir.join("start.json"),
+        serde_json::to_vec(&ops[..1]).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("finish.json"),
+        serde_json::to_vec(&ops[1..]).unwrap(),
+    )
+    .unwrap();
+    run("compose part.qw start.json", true);
+    let start = run("inspect part.qw --no-cache", true);
+    let result = run("apply part.qw finish.json --dry-run", true);
+    assert_eq!(start, run("inspect part.qw --no-cache", true));
+    let stats = result["deformations"].as_object().unwrap();
+    assert_eq!(stats.len(), 2);
+    for entry in stats.values() {
+        let step = &entry["shape_reports"][0];
+        assert!(step["after"]["loss"].as_f64().unwrap() < step["before"]["loss"].as_f64().unwrap());
+    }
+    run("apply part.qw finish.json", true);
+    run("export part.qw part.glb", true);
+    run("undo part.qw 1", true);
+    run("redo part.qw 1", true);
+    run("export part.qw replay.glb --no-cache", true);
+    assert_eq!(
+        fs::read(dir.join("part.glb")).unwrap(),
+        fs::read(dir.join("replay.glb")).unwrap()
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn native_rig() {
+    let dir = std::env::temp_dir().join(format!("quadsworth-rig-{}", std::process::id()));
+    let run = runner(&dir);
+    run("new part.qw --segments 16 --radius 10", true);
+    let points = run("rig part.qw --points", true);
+    let rev = points["revision"].as_str().unwrap();
+    let n = points["points"]["base"].as_array().unwrap().len();
+    let mut recipe = serde_json::json!({
+        "joints":[{"name":"root","position_mm":[-10,0,0]},
+                  {"name":"mid","parent":"root","position_mm":[0,0,0],"limits_deg":[[-90,-90,-90],[90,90,90]]},
+                  {"name":"end","parent":"mid","position_mm":[10,0,0]}],
+        "bindings":[{"objects":["base"],"segments":[["root","mid"],["mid","end"]],"radius_mm":3,"iterations":2}],
+        "corrections":[{"selection":{"object":"base","center_mm":[10,0,0],"radius_mm":6},"target":{"mid":1},"strength":1}],
+        "poses":{"Bend":{"mid":[0,0,45]}}
+    });
+    let input = dir.join("recipe.json");
+    let file = dir.join("part.qw/rig.json");
+    let bind = format!("rig part.qw --bind recipe.json --if-revision {rev}");
+    fs::write(&input, recipe.to_string()).unwrap();
+    run("rig part.qw --bind recipe.json", false);
+    let dry = run(&format!("{bind} --dry-run --evaluate"), true);
+    assert!(!file.exists());
+    assert_eq!(dry["max_influences"], 2);
+    assert!(
+        dry["evaluation"]["poses"]["Bend"]["rms_strain"]
+            .as_f64()
+            .unwrap()
+            > 0.
+    );
+    let saved = run(&bind, true);
+    let hash = saved["rig_revision"].as_str().unwrap();
+    assert_eq!(saved["rig_revision"], dry["rig_revision"]);
+    let result = run("rig part.qw --evaluate --weights", true);
+    assert_eq!(result["evaluation"], dry["evaluation"]);
+    let weights = &result["weights"]["base"];
+    assert_eq!(weights.as_array().unwrap().len(), n);
+    for w in weights.as_array().unwrap() {
+        let sum: f64 = w
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| v.as_f64().unwrap())
+            .sum();
+        assert!((sum - 1.).abs() < 1e-5);
+    }
+    run(&bind, false);
+    run(&format!("{bind} --expect-rig {rev}"), false);
+    run(r#"rig part.qw --suite {"Bad":{"mid":[0,0,120]}}"#, false);
+    let replace = format!("{bind} --expect-rig {hash}");
+    recipe["bindings"][0] = serde_json::json!({"objects":["base"],"weights":weights});
+    recipe["corrections"] = serde_json::json!([]);
+    fs::write(&input, recipe.to_string()).unwrap();
+    run(&format!("{bind} --dry-run"), true);
+    recipe["bindings"][0]["weights"][0] = serde_json::json!({"mid":-1,"root":2});
+    fs::write(&input, recipe.to_string()).unwrap();
+    run(&replace, false);
+    assert_eq!(run("rig part.qw", true)["rig_revision"], hash);
+    recipe["bindings"][0] = serde_json::json!({"objects":["base"],"rigid":"mid"});
+    fs::write(&input, recipe.to_string()).unwrap();
+    let rigid = run(&format!("{replace} --evaluate"), true);
+    assert!(
+        rigid["evaluation"]["poses"]["Bend"]["rms_strain"]
+            .as_f64()
+            .unwrap()
+            < 1e-5
+    );
+    run(
+        r#"apply part.qw [{"transform":{"objects":["base"],"scale":[1,1,1],"translate":[0,0,3]}}]"#,
+        true,
+    );
+    run("rig part.qw", false);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn rig_sweep_and_repair() {
+    let dir = std::env::temp_dir().join(format!("quadsworth-rig-sweep-{}", std::process::id()));
+    let run = runner(&dir);
+    run("new part.qw --segments 24 --radius 10", true);
+    run(
+        r#"apply part.qw [{"sphere":{"name":"cover","segments":24,"center":[1,0,0],"radius":11}}]"#,
+        true,
+    );
+    let path = dir.join("plan.json");
+    let mut plan = serde_json::json!({
+      "joints":[{"name":"root","position_mm":[-10,0,0]},{"name":"pivot","parent":"root","position_mm":[0,0,0]},{"name":"cap","parent":"pivot","position_mm":[10,0,0]}],
+      "bindings":[{"objects":["base"],"segments":[["root","pivot"],["pivot","cap"]],"radius_mm":4,"iterations":1},
+        {"objects":["cover"],"transfer":{"sources":["base"],"max_distance_mm":1.5,"min_normal_dot":0.1,"iterations":18,"own":{"cap":1},"own_fraction":0.25}}],
+      "poses":{"Bend":{"pivot":[0,0,90]}},
+      "drivers":[{"joint":"pivot","axis":2,"range_deg":[0,90],"curve":"ease_out_delta","rotate_deg":{"cap":[0,0,20]},
+        "fields":[{"selection":{"object":"base","center_mm":[0,0,10],"radius_mm":6},"delta_mm":[0,1,0],"relax_iterations":2,"strength":0.6}]}],
+      "probes":[{"name":"band","object":"base","axis":[1,0,0],"center_mm":[0,0,0],"half_length_mm":4}],
+      "attachments":[{"name":"lock","joint":"root","selection":{"object":"cover","center_mm":[12,0,0],"radius_mm":5}}]
+    });
+    fs::write(&path, plan.to_string()).unwrap();
+    let bind = "rig part.qw --bind plan.json --dry-run";
+    let report = run(
+        &format!(
+            r#"{bind} --sweep {{"from":"Rest","to":"Bend","steps":4,"max_drift_mm":1}} --compare-methods --weights"#
+        ),
+        true,
+    );
+    assert!(report["transfers"]["cover"]["inpainted"].as_u64().unwrap() > 0);
+    assert_eq!(report["alternatives"].as_array().unwrap().len(), 2);
+    assert_eq!(report["evaluation"]["sweep"]["samples"], 5);
+    assert_eq!(
+        report["evaluation"]["sweep"]["intervals"]["drift_mm:lock"][0],
+        serde_json::json!([1, 4])
+    );
+    let poses = &report["evaluation"]["poses"];
+    assert_eq!(poses["0002"]["driven"]["cap"][2], 7.5);
+    assert_eq!(poses["0004"]["driven"]["cap"][2], 0.0);
+    let probe = &poses["0000"]["probes"]["band"];
+    assert!(probe["rest_volume_mm3"].as_f64().unwrap() > 2000.);
+    assert!(probe["volume_change"].as_f64().unwrap().abs() < 1e-5);
+    assert!(probe["area_mm2"].as_f64().unwrap() > 290.);
+    assert!(
+        poses["0004"]["probes"]["band"]["volume_change"]
+            .as_f64()
+            .unwrap()
+            .abs()
+            > 0.01
+    );
+    assert_ne!(
+        report["alternatives"][0]["poses"]["0004"]["peak_strain"],
+        poses["0004"]["peak_strain"]
+    );
+    let opt = run(
+        &format!(
+            r#"{bind} --optimize {{"rounds":1,"max_strain_increase":0.05,"pivots":[{{"joint":"pivot","step_mm":[2,0,0]}}],"weights":[{{"selection":{{"object":"base","center_mm":[0,0,10],"radius_mm":5}},"joints":["root","pivot"],"strength":0.2}}],"protect":[{{"object":"base","center_mm":[0,0,10],"radius_mm":30}}]}}"#
+        ),
+        true,
+    );
+    assert_eq!(opt["optimization"]["trials"].as_array().unwrap().len(), 4);
+    assert_eq!(opt["optimization"]["improved"], false);
+    assert!(!dir.join("part.qw/rig.json").exists());
+    plan["bindings"][1]["transfer"]["max_distance_mm"] = 0.001.into();
+    plan["bindings"][1]["transfer"]["iterations"] = 0.into();
+    fs::write(path, plan.to_string()).unwrap();
+    run(bind, false);
     fs::remove_dir_all(&dir).unwrap();
 }

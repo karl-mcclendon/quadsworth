@@ -66,7 +66,7 @@ impl Sphere {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub enum Edit {
     Group {
@@ -75,6 +75,23 @@ pub enum Edit {
     },
     Frame(Option<Frame>),
     Join(crate::join::Join),
+    Volume(crate::join::Volume),
+    Construct(Box<crate::construct::Construct>),
+    Stitch(Box<crate::stitch::Stitch>),
+    Remap(Box<crate::remap::Remap>),
+    Revise(Box<crate::construct::Revise>),
+    Parametric(Box<crate::parametric::Parametric>),
+    #[serde(rename = "fit_curves")]
+    FitCurves(Box<crate::distributed::Fit>),
+    Field(Box<crate::field::Field>),
+    Search(Box<crate::shape::Search>),
+    Require(Box<crate::goals::Goal>),
+    #[serde(rename = "drop_goal")]
+    DropGoal {
+        name: String,
+    },
+    Blend(Box<crate::shape::Blend>),
+    Optimize(Box<crate::shape::Optimize>),
     Shell(Box<crate::shell::Shell>),
     Route(Box<crate::route::Route>),
     Assembly(Box<crate::assembly::Assembly>),
@@ -87,6 +104,7 @@ pub enum Edit {
         name: String,
     },
     Stroke(Stroke),
+    Relief(crate::relief::Relief),
     Density(u32),
     Mark {
         name: String,
@@ -98,9 +116,11 @@ pub enum Edit {
     },
     Sphere {
         name: String,
+        #[schemars(with = "[f32; 3]")]
         center: Vec3,
         radius: f32,
         segments: u32,
+        #[schemars(with = "Option<[f32; 3]>")]
         color: Option<Vec3>,
     },
     Mirror {
@@ -109,7 +129,9 @@ pub enum Edit {
     },
     Paint {
         object: String,
+        #[schemars(with = "[f32; 3]")]
         center: Vec3,
+        #[schemars(with = "Vec<(f32, [f32; 3])>")]
         stops: Vec<(f32, Vec3)>,
         striation: Option<(u32, f32, u32)>,
         band: Option<[f32; 2]>,
@@ -122,19 +144,22 @@ pub enum Edit {
     Sweep(crate::surface::Sweep),
     Transform {
         objects: Vec<String>,
+        #[schemars(with = "[f32; 3]")]
         scale: Vec3,
+        #[schemars(with = "[f32; 3]")]
         translate: Vec3,
     },
     Tint {
         object: String,
+        #[schemars(with = "[f32; 3]")]
         multiply: Vec3,
     },
     Fit(Fit),
     Solve(crate::solve::Solve),
     Profile(crate::section::Profile),
-    Translate {
+    Unmark {
         object: String,
-        delta: Vec3,
+        name: String,
     },
 }
 #[derive(Serialize, Deserialize)]
@@ -180,6 +205,19 @@ impl Edit {
             ),
             Self::Frame(None) | Self::Density(_) | Self::Clearance(_) | Self::Release { .. } => {}
             Self::Join(op) => op.run(objects)?,
+            Self::Volume(op) => op.run(objects)?,
+            Self::Construct(op) => return op.run(objects).map(Some),
+            Self::Stitch(op) => return op.run(objects).map(Some),
+            Self::Remap(op) => return op.run(objects).map(Some),
+            Self::Revise(_) => {}
+            Self::Parametric(op) => insert(objects, &op.name, op.build()?)?,
+            Self::FitCurves(op) => return op.run(objects).map(Some),
+            Self::Field(op) => return op.run(objects).map(Some),
+            Self::Search(op) => return op.run(objects).map(Some),
+            Self::Require(_) | Self::DropGoal { .. } => {}
+            Self::Blend(op) => return op.run(objects).map(Some),
+            Self::Optimize(op) => return op.run(objects).map(Some),
+            Self::Relief(op) => op.run(objects)?,
             Self::Shell(op) => return op.run(objects).map(Some),
             Self::Route(_) | Self::Assembly(_) | Self::Relations(_) => {}
             Self::Groom(op) => return op.run(objects).map(Some),
@@ -276,15 +314,11 @@ impl Edit {
                 }
                 insert(objects, name, m)?;
             }
-            Self::Translate { object, delta } => {
-                let m = select(objects, Some(object))?;
-                for p in &mut m.p {
-                    *p += *delta;
-                }
-                if let Some((p, _)) = &mut m.sphere {
-                    *p += *delta;
-                }
-                m.check()?;
+            Self::Unmark { object, name } => {
+                ensure!(
+                    select(objects, Some(object))?.marks.remove(name).is_some(),
+                    "unknown landmark {name}"
+                );
             }
             Self::Paint {
                 object,
@@ -337,7 +371,7 @@ impl Edit {
                 }
             }
             Self::Fit(f) => f.run(objects)?,
-            Self::Solve(s) => return s.run(select(objects, s.object.as_deref())?).map(Some),
+            Self::Solve(s) => return s.run(objects).map(Some),
             Self::Profile(p) => {
                 return p
                     .run(select(objects, p.section.object.as_deref())?)
@@ -375,7 +409,7 @@ pub fn canonical_patterns(patterns: &[String]) -> Vec<&str> {
     names
 }
 impl Project {
-    pub const VERSION: u32 = 3;
+    pub const VERSION: u32 = 5;
 
     pub fn read(bytes: &[u8]) -> Result<Self> {
         let project: Self = serde_json::from_slice(bytes)?;
@@ -427,10 +461,12 @@ impl Project {
         &self,
         dir: &Path,
         mut cache: Option<&mut Cache>,
-        dry_from: Option<usize>,
+        report_from: Option<usize>,
+        save_checkpoint: bool,
     ) -> Result<(Objects, BTreeMap<usize, Deformation>)> {
         let mut stats = BTreeMap::<usize, Deformation>::new();
         let edits = &self.history[..self.cursor];
+        let plans = crate::construct::plans(edits)?;
         let density = edits
             .iter()
             .rev()
@@ -454,14 +490,9 @@ impl Project {
         } else {
             None
         };
-        let restored = cache.as_deref_mut().and_then(|c| {
-            c.restore(
-                self,
-                density,
-                source.as_deref(),
-                dry_from.unwrap_or(self.cursor),
-            )
-        });
+        let restored = cache
+            .as_deref_mut()
+            .and_then(|c| c.restore(self, source.as_deref(), report_from.unwrap_or(self.cursor)));
         let mut parts = match restored {
             Some(parts) => parts,
             None => self.initial(source.as_deref(), density)?,
@@ -481,17 +512,22 @@ impl Project {
             })
             .peekable();
         while let Some((i, j, e)) = steps.next() {
-            let result = e
-                .run(&mut parts)
-                .with_context(|| format!("edit {}, step {}", i + 1, j + 1))?;
+            let (record, result) = if let Edit::Construct(c) = e {
+                let (record, plan) = &plans[&c.name];
+                (*record, plan.run(&mut parts).map(Some))
+            } else {
+                (i, e.run(&mut parts))
+            };
+            let result = result.with_context(|| format!("edit {}, step {}", i + 1, j + 1))?;
             if let Edit::Frame(frame) = e {
                 camera = *frame;
             }
             if let Some(summary) = result
-                && dry_from.is_some_and(|first| i >= first)
+                && report_from.is_some_and(|first| record >= first)
             {
-                let group = stats.entry(i + 1).or_default();
+                let group = stats.entry(record + 1).or_default();
                 group.simulations.extend(summary.simulations);
+                group.shape_reports.extend(summary.shape_reports);
                 group.changed_vertices += summary.changed_vertices;
                 group.max_move_mm = group.max_move_mm.max(summary.max_move_mm);
                 group.max_error_mm = group.max_error_mm.max(summary.max_error_mm);
@@ -503,13 +539,15 @@ impl Project {
                         | Edit::Release { .. }
                         | Edit::Replace(_)
                         | Edit::Indexed(_)
+                        | Edit::Stitch(_)
+                        | Edit::Relief(_)
                         | Edit::Loft(_)
                         | Edit::Sweep(_)
                         | Edit::Sphere { .. }
                         | Edit::Mirror { .. }
                         | Edit::Transform { .. }
                         | Edit::Tint { .. }
-                        | Edit::Translate { .. }
+                        | Edit::Unmark { .. }
                 )
             ) {
                 continue;
@@ -524,7 +562,7 @@ impl Project {
             "empty composition, keep at least one object"
         );
         if let Some(cache) = cache
-            && dry_from.is_none()
+            && save_checkpoint
         {
             cache.checkpoint(&parts, self.cursor);
         }

@@ -1,0 +1,10 @@
+{
+  "signal.input": "undriven_pose[joint][axis]",
+  "signal.rest": 0,
+  "t": "clamp((input-start)/(end-start),0,1)",
+  "linear": "t",
+  "smooth": "t^2*(3-2*t)",
+  "ease_out_delta": "t*(1-t)*(2-t)",
+  "delta_mm.space": "driven_joint_local_vector",
+  "order": ["rotate_deg", "skinning", "fields_in_recipe_order"]
+}

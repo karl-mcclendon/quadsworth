@@ -1,0 +1,17 @@
+{
+  "schemas": ["rig-sweep", "rig-optimize"],
+  "samples": "steps+1",
+  "interpolation": "componentwise_XYZ_deg",
+  "intervals": "inclusive_sample_indices",
+  "continuous_collision": false,
+  "crossings.excluded": ["coplanar", "touching", "containment"],
+  "strain": "max(abs(principal_stretch-1))",
+  "collapsed": "min_stretch<1e-5",
+  "probe.volume": "rest_slab_centroid_caps",
+  "probe.area": "projected_section",
+  "probe.null": ["open", "unmatched"],
+  "regression.drift_slack_mm": 0.001,
+  "fit.validation": ["samples", "additional_stored"],
+  "fit.regression_baseline": "input_per_pose",
+  "sweep.contact_baseline": "rest"
+}

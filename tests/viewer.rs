@@ -161,7 +161,8 @@ fn live_inspection_preserves_the_last_valid_revision() {
             .status
             .success()
     );
-    let path = dir.join("orb.qw");
+    assert!(dir.join("orb.qw/bookmarks.json").is_file());
+    let path = dir.join("orb.qw/project.json");
     let original = fs::read(&path).unwrap();
     fs::write(&path, b"{").unwrap();
     let error = wait(&|s| s["load_error"].is_string());
@@ -170,7 +171,9 @@ fn live_inspection_preserves_the_last_valid_revision() {
     assert_eq!(get(chunk["id"].as_str().unwrap()), glb);
     fs::write(&path, &original).unwrap();
     run(&[
-        "sphere", "orb.qw", "orbiter", "--center", "10,0,0", "--radius", "2",
+        "apply",
+        "orb.qw",
+        r#"[{"sphere":{"name":"orbiter","center":[10,0,0],"radius":2,"segments":128}}]"#,
     ]);
     let changed = wait(&|s| {
         s["load_error"].is_null() && s["available_revision"] != status["available_revision"]

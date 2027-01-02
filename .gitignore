@@ -11,6 +11,7 @@
 *.glb
 /examples/*
 !/examples/canopy.json
+!/examples/shape.json
 !/examples/review.json
 !/examples/rocket.mjs
 !/examples/rocket.json

@@ -1,0 +1,13 @@
+{
+  "schema": "field",
+  "grid.shape": "rows_v,columns_u",
+  "grid.samples_per_axis": [2,1024],
+  "grid.axis_constraint": "abs(dot(normalize(u),normalize(v)))<1e-4",
+  "grid.domain_mm": "[-radius_mm,+radius_mm]^2",
+  "grid.interpolation": "catmull_rom",
+  "z": "grid+sum(amplitude*exp(-0.5*norm((p-center_mm)/radii_mm)^2))",
+  "geometry_mm": "w*clamp(z,-max_shift_mm,max_shift_mm)",
+  "color.blend": "w*clamp(z,0,1)",
+  "color.displacement_mm": 0,
+  "mirror_x.protect_reflected": false
+}

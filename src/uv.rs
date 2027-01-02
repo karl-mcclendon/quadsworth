@@ -15,7 +15,9 @@ mod relax;
 
 pub(crate) const MAX_DENSITY_RATIO: f64 = 2.;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[derive(
+    schemars::JsonSchema, Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq,
+)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Mode {
     #[default]
@@ -26,7 +28,9 @@ pub(crate) enum Mode {
     Panel,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[derive(
+    schemars::JsonSchema, Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq,
+)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Axis {
     X,
@@ -35,13 +39,15 @@ pub(crate) enum Axis {
     Z,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
+#[derive(schemars::JsonSchema, Debug, Clone, Copy, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Mapping {
     pub mode: Mode,
     pub axis: Axis,
     pub rotation_deg: f32,
+    #[schemars(with = "[f32; 2]")]
     pub offset_mm: Vec2,
+    #[schemars(with = "Option<[f32; 3]>")]
     pub center_mm: Option<Vec3>,
     pub radius_mm: Option<f32>,
     pub seamless: bool,
@@ -473,7 +479,8 @@ pub(crate) fn map(
         relaxation = Some(stats);
     }
     let mut stats = Metrics::default();
-    let mut out = Output::new(mesh);
+    let rendered = mesh.render_split();
+    let mut out = Output::new(&rendered);
     for (id, &face) in mesh.f.iter().enumerate() {
         let pos = face.map(|i| mesh.p[i as usize]);
         let [a, b, c] = pos;
@@ -498,7 +505,7 @@ pub(crate) fn map(
         };
         let mut indices = [0; 3];
         for i in 0..3 {
-            indices[i] = out.vertex(face[i], uv[i], chart, sign)?;
+            indices[i] = out.vertex(rendered.f[id][i], uv[i], chart, sign)?;
         }
         out.mesh.f[id] = indices;
         if sign != 0 {

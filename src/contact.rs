@@ -3,7 +3,7 @@ use glam::DVec3;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Contacts {
     pub colliders: Vec<Capsule>,
@@ -11,13 +11,16 @@ pub struct Contacts {
     pub self_distance: f64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Capsule {
+    #[schemars(with = "[f64; 3]")]
     pub a: DVec3,
+    #[schemars(with = "Option<[f64; 3]>")]
     pub b: Option<DVec3>,
     pub radius: f64,
     #[serde(default)]
+    #[schemars(with = "[f64; 3]")]
     pub motion: DVec3,
 }
 

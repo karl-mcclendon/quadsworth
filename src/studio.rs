@@ -85,6 +85,20 @@ pub(crate) struct Shot {
 }
 
 impl Shot {
+    pub(crate) fn oriented(
+        name: String,
+        frame: Frame,
+        direction: Vec3,
+        up: Option<Vec3>,
+    ) -> Result<Camera> {
+        Shot {
+            center_mm: frame.center,
+            span_mm: frame.span,
+            direction,
+            up,
+        }
+        .camera(name)
+    }
     pub(crate) fn camera(self, name: String) -> Result<Camera> {
         ensure!(
             !name.is_empty()

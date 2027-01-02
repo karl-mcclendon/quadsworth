@@ -1,0 +1,14 @@
+{
+  "schema":"remap",
+  "stations_mm.row":["source","target"],
+  "stations_mm.count":[2,4096],
+  "stations_mm.order":"both_strictly_increasing",
+  "direction":"normalize(axis)",
+  "s":"dot(p-origin_mm,direction)",
+  "delta_mm":"linear_interpolate(s,source,target-source)",
+  "outside":"nearest_endpoint_delta",
+  "point":"p+direction*delta_mm",
+  "bound":"max(norm(point-p))<=max_shift_mm",
+  "topology":"unchanged",
+  "report":["changed_vertices","max_move_mm"]
+}

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 const MAX_OBJECTS: usize = 65_536;
 const MAX_VERTICES: usize = 16_000_000;
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assembly {
     name: String,
@@ -19,6 +19,7 @@ pub struct Assembly {
     #[serde(default)]
     end_mm: f64,
     #[serde(default)]
+    #[schemars(with = "[f32; 3]")]
     offset_mm: Vec3,
     #[serde(default)]
     rotation_deg: f32,
@@ -155,7 +156,11 @@ impl Assembly {
                         .saturating_add(2)
                 }
                 Edit::Mirror { object, .. } => local.get(object).map_or(0, |m| m.p.len()),
-                Edit::Tint { .. } | Edit::Transform { .. } | Edit::Translate { .. } => 0,
+                Edit::Stitch(_)
+                | Edit::Remap(_)
+                | Edit::Relief(_)
+                | Edit::Tint { .. }
+                | Edit::Transform { .. } => 0,
                 _ => anyhow::bail!("unsupported assembly prototype edit {}", i + 1),
             };
             budget = budget
@@ -163,6 +168,11 @@ impl Assembly {
                 .context("assembly exceeds 16 million vertices")?;
             edit.run(&mut local)
                 .with_context(|| format!("assembly prototype edit {}", i + 1))?;
+            if let Edit::Stitch(op) = edit {
+                budget = budget
+                    .checked_sub(local[&op.name].p.len())
+                    .context("assembly exceeds 16 million vertices")?;
+            }
             ensure!(
                 local.len() <= MAX_OBJECTS / count,
                 "too many assembly objects"
@@ -251,6 +261,23 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn stitched_prototype_preserves_station_map() -> Result<()> {
+        let mut op = studs();
+        op.prototype = serde_json::from_value(serde_json::json!([
+            {"stitch":{"name":"flag","closed":false,"color":[0.1,0.2,0.3],"weld_mm":0.01,"patches":[{"name":"panel","rows":[[[0,0,0],[1,0,0]],[[0,0,2],[1,0,2]]]}]}},
+            {"remap":{"objects":["flag"],"axis":[0,0,1],"stations_mm":[[0,0],[2,4]],"max_shift_mm":2}}
+        ]))?;
+        let mut scene = Objects::new();
+        let names = op.run(&mut scene, &line(), false)?;
+        assert_eq!(names.len(), 3);
+        for name in names {
+            let m = &scene[&name];
+            assert_eq!(m.f.len(), 2);
+            assert_eq!(m.p[0].distance(m.p[2]), 4.);
+        }
+        Ok(())
+    }
+    #[test]
     fn loop_includes_closing_edge_without_duplicate() -> Result<()> {
         let mut op = studs();
         op.count = Some(8);
@@ -271,9 +298,10 @@ mod tests {
     #[test]
     fn local_axes_rotate_without_rotating_offset() -> Result<()> {
         let mut op = studs();
-        op.prototype.push(Edit::Translate {
-            object: "cap".to_owned(),
-            delta: Vec3::X,
+        op.prototype.push(Edit::Transform {
+            objects: vec!["cap".to_owned()],
+            scale: Vec3::ONE,
+            translate: Vec3::X,
         });
         op.prototype.push(Edit::Mirror {
             object: "cap".to_owned(),

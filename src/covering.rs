@@ -9,13 +9,16 @@ use glam::{DVec3, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Conform {
     name: String,
     surface: String,
+    #[schemars(with = "Vec<Vec<[f32; 3]>>")]
     rows: Vec<Vec<Vec3>>,
+    #[schemars(with = "Option<[f32; 3]>")]
     origin_mm: Option<Vec3>,
+    #[schemars(with = "Option<[f32; 3]>")]
     along: Option<Vec3>,
     #[serde(default)]
     closed: bool,
@@ -28,6 +31,7 @@ pub struct Conform {
     #[serde(default)]
     taper_mm: f32,
     edge_offset_mm: Option<f32>,
+    #[schemars(with = "[f32; 3]")]
     color: Vec3,
 }
 
@@ -91,6 +95,7 @@ pub(crate) fn thicken(mut mesh: Mesh, back: Vec<Vec3>) -> Result<Mesh> {
         mesh.f.extend([[b, a, a + n], [b, a + n, b + n]]);
     }
     mesh.check()?;
+    crate::crossings::Guard::check_result(&mesh)?;
     for f in &mesh.f {
         let [a, b, c] = f.map(|i| mesh.p[i as usize].as_dvec3());
         ensure!(
@@ -194,14 +199,15 @@ impl Conform {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Exclusion {
+    #[schemars(with = "[f32; 3]")]
     center_mm: Vec3,
     radius_mm: f32,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Distribute {
     name: String,
@@ -210,6 +216,7 @@ pub struct Distribute {
     count: usize,
     segments: usize,
     steps: usize,
+    #[schemars(with = "Vec<[f32; 3]>")]
     colors: Vec<Vec3>,
     #[serde(default)]
     exclude: Vec<Exclusion>,

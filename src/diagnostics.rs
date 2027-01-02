@@ -178,7 +178,8 @@ impl<'a> Surface<'a> {
                 }
             }
             let p = self.mesh.p[peak];
-            let mut hit = json!({"object":name,"vertex":peak,"at_mm":p,"bounds_mm":[low,high],"vertices":count,"value":score});
+            let radius = p.distance(low).max(p.distance(high)).max(0.001);
+            let mut hit = json!({"selection":{"object":name,"center_mm":p,"radius_mm":radius},"object":name,"vertex":peak,"at_mm":p,"bounds_mm":[low,high],"vertices":count,"value":score});
             if let Some((other, q)) = env.and_then(|e| e.nearest(p.as_dvec3())) {
                 hit["against"] = json!(other);
                 hit["nearest_mm"] = json!(q);

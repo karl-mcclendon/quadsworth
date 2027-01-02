@@ -235,11 +235,13 @@ pub(crate) struct Guard {
 }
 impl Guard {
     pub(crate) fn new(mesh: &crate::mesh::Mesh, gap: f64) -> Self {
-        let mut faces: Vec<_> = mesh
-            .f
+        Self::from_points(&mesh.f, &mesh.p, gap)
+    }
+    fn from_points(faces: &[[u32; 3]], p: &[Vec3], gap: f64) -> Self {
+        let mut faces: Vec<_> = faces
             .iter()
             .map(|&ids| {
-                let points = ids.map(|i| mesh.p[i as usize]);
+                let points = ids.map(|i| p[i as usize]);
                 Face {
                     name: "",
                     ids,
@@ -271,31 +273,108 @@ impl Guard {
         }
         false
     }
+    pub(crate) fn cuts(&self, t: [Vec3; 3], mut emit: impl FnMut([DVec3; 2])) {
+        self.any(t, |f| {
+            if let Some(s) = intersection(t, f.points) {
+                emit(s);
+            }
+            false
+        });
+    }
     pub(crate) fn rejects(&self, t: [Vec3; 3]) -> bool {
         self.any(t, |f| {
             intersection(t, f.points).is_some()
                 || self.gap > 0. && crate::relations::closer(t, f.points, self.gap)
         })
     }
-    pub(crate) fn self_hits(&self) -> (usize, Option<DVec3>, f64) {
-        let mut length = 0.;
-        let mut count = 0;
-        let mut point = None;
+    fn visit_self(&self, mut hit: impl FnMut([[u32; 3]; 2], DVec3, f64) -> bool) {
         for a in &self.faces {
-            self.any(a.points, |b| {
+            if self.any(a.points, |b| {
                 if a.ids < b.ids
                     && !a.ids.iter().any(|v| b.ids.contains(v))
                     && let Some([x, y]) = intersection(a.points, b.points)
                 {
-                    count += 1;
-                    point.get_or_insert(x.midpoint(y));
-                    length += x.distance(y);
+                    return hit([a.ids, b.ids], x.midpoint(y), x.distance(y));
                 }
                 false
-            });
+            }) {
+                break;
+            }
         }
-        (count, point, length)
     }
+    pub(crate) fn self_hits(&self) -> (usize, Option<DVec3>, f64) {
+        let mut out = (0, None, 0.);
+        self.visit_self(|_, p, d| {
+            out.0 += 1;
+            out.1.get_or_insert(p);
+            out.2 += d;
+            false
+        });
+        out
+    }
+    pub fn check_result(mesh: &crate::mesh::Mesh) -> Result<()> {
+        let (pairs, at, _) = Self::new(mesh, 0.).self_hits();
+        ensure!(
+            pairs == 0,
+            "result contains {pairs} self-intersections near {at:?}"
+        );
+        Ok(())
+    }
+    pub fn check_motion(mesh: &crate::mesh::Mesh, points: &[Vec3]) -> Result<()> {
+        let mut bad = None;
+        Self::from_points(&mesh.f, points, 0.).visit_self(|pair, p, d| {
+            let [a, b] = pair.map(|f| f.map(|i| mesh.p[i as usize]));
+            if intersection(a, b).is_none_or(|[x, y]| d > x.distance(y) + TOLERANCE) {
+                bad = Some(p);
+                return true;
+            }
+            false
+        });
+        if let Some(p) = bad {
+            anyhow::bail!("new or extended self-intersection near {p} mm")
+        }
+        Ok(())
+    }
+}
+
+pub fn integrity(parts: &Objects, objects: &[String]) -> Result<Value> {
+    let mut rows = vec![];
+    let mut total = 0usize;
+    let mut length = 0.;
+    for name in scene::selection(parts, objects)? {
+        let m = &parts[name];
+        let mut worst = None;
+        let mut count = 0;
+        let mut sum = 0.;
+        Guard::new(m, 0.).visit_self(|pair, p, d| {
+            count += 1;
+            sum += d;
+            if worst.is_none_or(|(_, _, v)| v < d) {
+                worst = Some((pair, p, d))
+            }
+            false
+        });
+        if let Some((pair, at, _)) = worst {
+            let mut selections = vec![];
+            for f in pair {
+                let p = f.map(|i| m.p[i as usize].as_dvec3());
+                let (_, weights) = crate::regions::nearest(p, at).unwrap();
+                let anchor = crate::regions::Anchor::Triangle {
+                    triangle: m.f.iter().position(|v| *v == f).unwrap(),
+                    barycentric: weights.map(|v| v as f32),
+                };
+                let region = crate::regions::finding(m, name, anchor, 0.)?;
+                selections.push(json!({"connected":region}));
+            }
+            rows.push((count,json!({"object":name,"pairs":count,"length_mm":sum,"at_mm":at,"selection":selections[0],"against":selections[1]})));
+            total += count;
+            length += sum;
+        }
+    }
+    rows.sort_by_key(|r| std::cmp::Reverse(r.0));
+    Ok(
+        json!({"passed":total==0,"pairs":total,"length_mm":length,"scope":"transverse_disjoint_vertices","findings":rows.into_iter().map(|r|r.1).collect::<Vec<_>>()}),
+    )
 }
 #[cfg(test)]
 mod tests {
@@ -324,6 +403,14 @@ mod tests {
         let (count, _, length) = Guard::new(&mesh, 0.).self_hits();
         assert_eq!(count, 1);
         assert!((length - 0.4).abs() < 1e-6);
+        let mut candidate = mesh.p.clone();
+        candidate[5].x += 0.1;
+        assert!(mesh.deform(candidate).is_err());
+        assert_eq!(mesh.p[5].x, 0.6);
+        let mut repair = mesh.p.clone();
+        repair[5].x -= 0.1;
+        mesh.deform(repair).unwrap();
+        assert!((Guard::new(&mesh, 0.).self_hits().2 - 0.3).abs() < 1e-6);
     }
 
     #[test]

@@ -11,16 +11,18 @@ use std::{
     f32::consts::{FRAC_PI_2, TAU},
 };
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Anchor {
+    #[schemars(with = "[f32; 3]")]
     point_mm: Vec3,
+    #[schemars(with = "[f32; 3]")]
     outward: Vec3,
     #[serde(default)]
     offset_mm: f32,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Route {
     pub(crate) name: String,
@@ -37,6 +39,7 @@ pub struct Route {
     width_mm: Option<f32>,
     thickness_mm: Option<f32>,
     segments: Option<usize>,
+    #[schemars(with = "[f32; 3]")]
     color: Vec3,
 }
 

@@ -3,11 +3,13 @@ use anyhow::{Result, ensure};
 use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Loft {
     pub name: String,
+    #[schemars(with = "Vec<Vec<[f32; 3]>>")]
     pub rows: Vec<Vec<Vec3>>,
+    #[schemars(with = "[f32; 3]")]
     pub color: Vec3,
     pub steps: usize,
     pub around: usize,
@@ -19,14 +21,16 @@ pub struct Loft {
     pub flip: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sweep {
     pub name: String,
     pub path: Vec<[f32; 5]>,
+    #[schemars(with = "[f32; 3]")]
     pub color: Vec3,
     pub segments: usize,
     pub steps: usize,
+    #[schemars(with = "[f32; 3]")]
     pub up: Vec3,
     #[serde(default)]
     pub closed: bool,

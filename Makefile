@@ -9,3 +9,4 @@ check:
 	./dev test --release --locked
 	./dev build --release --locked
 	./target/release/quadsworth --help >/dev/null
+	node --test tests/design.mjs

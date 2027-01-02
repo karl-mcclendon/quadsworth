@@ -1,0 +1,13 @@
+{
+  "schema": "search",
+  "candidates": [1,128],
+  "directions.max": 16,
+  "round_size": "3+2*directions.count",
+  "round_order": ["fair", "out", "in", "+axis,-axis"],
+  "step_mm": "max_shift_mm*2^(-min(12,floor(index/round_size)))",
+  "max_displacement_mm": "max_shift_mm*w",
+  "loss": "sum(weight*distance(value,[min,max])^2)",
+  "scope": "search.goals",
+  "candidate_rejection": ["hard_failed>0", "unmeasured","new_or_extended_self_intersection"],
+  "require_improvement": "best_loss<initial_loss"
+}

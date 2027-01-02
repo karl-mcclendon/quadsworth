@@ -1,0 +1,12 @@
+{
+  "if_revision.commands": ["apply","undo","redo","inspect","query","verify","rig","fork"],
+  "apply.guard": "input_revision",
+  "apply.preview": "candidate_revision",
+  "apply.write_block": "requirements.hard_failed>0",
+  "verify.exit.unmet": 2,
+  "rig.bind.guard": "--if-revision=revision",
+  "rig.replace.guard": "--expect-rig=existing_rig_revision",
+  "rig.fit.bind_guard": "current_rig_revision",
+  "rig.readonly": ["--dry-run", "--optimize", "--fit"],
+  "rig.invalidated_by": "mesh_revision_change"
+}

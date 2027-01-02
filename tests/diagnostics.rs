@@ -23,7 +23,9 @@ fn ranked_diagnostics_on_folded_and_flat_panels() {
             Value::Null
         }
     };
-    let mut recipe = vec![json!({"translate":{"object":"base","delta":[0.31,0.17,0.62]}})];
+    let mut recipe = vec![
+        json!({"transform":{"objects":["base"],"scale":[1,1,1],"translate":[0.31,0.17,0.62]}}),
+    ];
     for (name, sign, subdivide) in [("trough", 1, 0), ("ridge", -1, 0), ("sheet", 0, 2)] {
         let flat: Vec<_> = (-1..=1)
             .flat_map(|y| (-1..=1).map(move |x| [x * 10_i32, y * 10]))
@@ -60,7 +62,7 @@ fn ranked_diagnostics_on_folded_and_flat_panels() {
     );
     assert_eq!(local["dihedral_deg"]["regions"], 0);
     assert_eq!(local["pinch_deg"]["regions"], 0);
-    let original = fs::read(dir.join("a.qw")).unwrap();
+    let original = fs::read(dir.join("a.qw/project.json")).unwrap();
     let line = "diagnose a.qw --objects trough,ridge,sheet --against base --max-gap 8 --radius 16 --limit 1";
     let result = run(line, true);
     let d = &result["diagnostics"];
@@ -93,6 +95,6 @@ fn ranked_diagnostics_on_folded_and_flat_panels() {
     ] {
         run(&format!("diagnose a.qw {args}"), false);
     }
-    assert_eq!(fs::read(dir.join("a.qw")).unwrap(), original);
+    assert_eq!(fs::read(dir.join("a.qw/project.json")).unwrap(), original);
     fs::remove_dir_all(dir).unwrap();
 }

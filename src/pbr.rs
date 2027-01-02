@@ -100,6 +100,7 @@ pub enum Job<'a> {
         probe: Option<&'a [usize]>,
         limit: usize,
         region: Option<&'a crate::regions::Resolved>,
+        isolate: Option<(&'a Camera, &'a str)>,
     },
 }
 
@@ -538,7 +539,7 @@ impl Gpu {
         let [nx, ny, nz, r] = frame.normal[i];
         let [red, green, blue, m] = frame.albedo[i];
         let [shadow, gloss, excess, risk] = frame.signals[i].map(|v| v as f32 / 255.);
-        json!({"pixel":[x,y],"object":self.names[index],"material":self.surfaces[index],"world_mm":world,
+        json!({"pixel":[x,y],"selection":{"object":self.names[index],"center_mm":world,"radius_mm":camera.span/frame.size as f32},"object":self.names[index],"material":self.surfaces[index],"world_mm":world,
  "normal":([nx,ny,nz].map(|v|v as f32/127.5-1.)),"albedo_srgb":[red,green,blue],"roughness":r as f32/255.,"metallic":m as f32/255.,
  "shadow_attenuation":shadow,"raw_attenuation":frame.clay[i][3]as f32/255.,"corrected_attenuation":frame.unshadowed[i][3]as f32/255.,"specular":gloss,"excess":excess,"raw_shadow_risk":risk,"color_srgb":&frame.color[i][..3],"unshadowed_srgb":&frame.unshadowed[i][..3]})
     }
@@ -661,7 +662,13 @@ pub fn run(
     }
     let size = opts.size.unwrap_or(1024);
     ensure!((64..=2048).contains(&size), "size must be 64..=2048");
-    let mut cameras = studio.cameras(view, frame)?;
+    let mut cameras = match &job {
+        Job::Diagnose {
+            isolate: Some((camera, _)),
+            ..
+        } => vec![(*camera).clone()],
+        _ => studio.cameras(view, frame)?,
+    };
     for c in &mut cameras {
         c.center = overrides.center.unwrap_or(c.center);
         c.span = overrides.span.unwrap_or(c.span);
@@ -731,6 +738,7 @@ pub fn run(
             probe,
             limit,
             region,
+            isolate,
         } => {
             let camera = &cameras[0];
             let (mut f, z) = gpu.inspect(camera, Vec2::ZERO)?;
@@ -741,6 +749,13 @@ pub fn run(
                 crate::regions::mask(&mut shifted, &z2, &gpu.names, camera, shift, r)?;
             }
             let mut data = appearance::analyze_surfaces(&mut f, &mut shifted, &gpu.names, limit)?;
+            if let Some((_, target)) = isolate {
+                let ids: Vec<_> = std::iter::once(false)
+                    .chain(gpu.names.iter().map(|n| crate::scene::matches(n, target)))
+                    .collect();
+                let visible = f.ids.iter().filter(|&&id| ids[id as usize]).count();
+                data["coverage"]["target_px"] = json!(visible);
+            }
             if let Some(metrics) = data["ranked"].as_object_mut() {
                 for group in metrics.values_mut() {
                     if let Some(hits) = group["regions"].as_array_mut() {
@@ -753,6 +768,9 @@ pub fn run(
                                     x.as_u64().unwrap() as usize,
                                     y.as_u64().unwrap() as usize,
                                 );
+                                if let Some(s) = hit["sample"].get("selection").cloned() {
+                                    hit["selection"] = s;
+                                }
                             }
                         }
                     }

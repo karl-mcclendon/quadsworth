@@ -24,6 +24,21 @@ pub fn hits<'a>(
     points: &[Vec3],
     along: Vec3,
 ) -> Result<Vec<Option<(f32, &'a String)>>> {
+    let mut best = vec![None; points.len()];
+    visit_hits(parts, points, along, |i, name, _, _, offset, _| {
+        if best[i].is_none_or(|(prev, _)| offset > prev) {
+            best[i] = Some((offset, name))
+        }
+    })?;
+    Ok(best)
+}
+
+pub fn visit_hits<'a>(
+    parts: impl Iterator<Item = (&'a String, &'a crate::mesh::Mesh)>,
+    points: &[Vec3],
+    along: Vec3,
+    mut emit: impl FnMut(usize, &'a String, usize, [f32; 3], f32, bool),
+) -> Result<()> {
     let n = along.normalize_or_zero();
     ensure!(
         n.is_normalized() && !points.is_empty() && points.iter().all(|p| p.is_finite()),
@@ -38,10 +53,9 @@ pub fn hits<'a>(
         .map(|(i, p)| (i, local(*p)))
         .collect();
     queries.sort_unstable_by(|a, b| a.1.x.total_cmp(&b.1.x));
-    let mut best = vec![None; points.len()];
     for (name, m) in parts {
         let projected: Vec<_> = m.p.iter().copied().map(local).collect();
-        for f in &m.f {
+        for (triangle, f) in m.f.iter().enumerate() {
             let [a, b, c] = f.map(|i| projected[i as usize]);
             let min = a.min(b).min(c);
             let max = a.max(b).max(c);
@@ -67,13 +81,11 @@ pub fn hits<'a>(
                 }
                 let depth = a.z + y * (b.z - a.z) + z * (c.z - a.z);
                 let offset = depth - p.z;
-                if best[i].is_none_or(|(prev, _)| offset > prev) {
-                    best[i] = Some((offset, name));
-                }
+                emit(i, name, triangle, [1. - y - z, y, z], offset, det > 0.);
             }
         }
     }
-    Ok(best)
+    Ok(())
 }
 
 pub fn audit(parts: &Objects) -> Value {

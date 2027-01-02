@@ -13,7 +13,7 @@ fn default_capture() -> f64 {
     12.
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Obstacle {
     pub objects: Vec<String>,
@@ -25,7 +25,9 @@ pub struct Obstacle {
     capture: f64,
     #[serde(default)]
     reverse: bool,
+    #[schemars(with = "Option<[f64; 3]>")]
     low: Option<DVec3>,
+    #[schemars(with = "Option<[f64; 3]>")]
     high: Option<DVec3>,
 }
 
@@ -265,11 +267,20 @@ impl Surface {
     }
 
     fn query(&self, p: DVec3, index: usize, best: &mut Nearest) {
+        self.query_where(p, index, best, &|_| true)
+    }
+    fn query_where(
+        &self,
+        p: DVec3,
+        index: usize,
+        best: &mut Nearest,
+        accept: &impl Fn(&Triangle) -> bool,
+    ) {
         let node = &self.tree[index];
         if node.count > 0 {
             for k in node.first..node.first + node.count {
                 let t = &self.triangles[k];
-                if t.bounds.distance2(p) > best.distance2 {
+                if t.bounds.distance2(p) > best.distance2 || !accept(t) {
                     continue;
                 }
                 let (point, feature) = t.closest(p, &self.positions);
@@ -300,7 +311,7 @@ impl Surface {
         };
         for (i, d) in order {
             if d <= best.distance2 {
-                self.query(p, i, best);
+                self.query_where(p, i, best, accept);
             }
         }
     }
@@ -321,6 +332,19 @@ impl Surface {
         }
         self.query(p, 0, &mut best);
         let t = self.triangles.get(best.triangle)?;
+        let (distance, normal) = self.signed(p, &best, t);
+        if distance < -self.capture || distance > gap + 1e-8 {
+            return None;
+        }
+        Some(Contact {
+            point: best.point,
+            normal,
+            depth: (gap - distance).max(0.),
+            face: t.face,
+        })
+    }
+
+    fn signed(&self, p: DVec3, best: &Nearest, t: &Triangle) -> (f64, DVec3) {
         let (n, boundary) = match best.feature {
             Feature::Face => (t.normal, false),
             Feature::Vertex(i) => (self.corners[i], self.boundary[i]),
@@ -334,20 +358,11 @@ impl Surface {
         let n = n.normalize_or(t.normal);
         let side = delta.dot(n);
         let inside = side < 0. && (!boundary || side.abs() >= length * (1. - 1e-10));
-        let (distance, normal) = if inside {
+        if inside {
             (-length, (-delta).normalize_or(n))
         } else {
             (length, delta.normalize_or(n))
-        };
-        if distance < -self.capture || distance > gap + 1e-8 {
-            return None;
         }
-        Some(Contact {
-            point: best.point,
-            normal,
-            depth: (gap - distance).max(0.),
-            face: t.face,
-        })
     }
 }
 
@@ -462,6 +477,7 @@ impl Environment {
 }
 
 struct Ray {
+    faces: (usize, usize),
     origin: DVec3,
     dir: DVec3,
     inv: DVec3,
@@ -485,6 +501,9 @@ impl Ray {
             return;
         }
         for tri in &s.triangles[node.first..node.first + node.count] {
+            if tri.face < self.faces.0 || tri.face >= self.faces.1 {
+                continue;
+            }
             let [a, b, c] = tri.vertices.map(|v| s.positions[v]);
             let ab = b - a;
             let ac = c - a;
@@ -523,27 +542,54 @@ pub(crate) struct Projector {
     normals: Vec<DVec3>,
 }
 
+pub(crate) struct SolidProjector(Projector);
+
+impl SolidProjector {
+    pub(crate) fn new(mesh: &Mesh, name: &str) -> Result<Self> {
+        Ok(Self(Projector::build(mesh, name, true)?))
+    }
+    pub(crate) fn signed_sample(&self, p: DVec3) -> Result<(f64, Projection)> {
+        let q = &self.0;
+        let best = q.nearest(p)?;
+        let surface = &q.surface;
+        let (distance, _) = surface.signed(p, &best, &surface.triangles[best.triangle]);
+        Ok((distance, q.projection(best)))
+    }
+}
+
 impl Projector {
     pub(crate) fn new(mesh: &Mesh, name: &str) -> Result<Self> {
+        Self::build(mesh, name, false)
+    }
+    fn build(mesh: &Mesh, name: &str, signed: bool) -> Result<Self> {
         let bounds = Bounds(DVec3::NEG_INFINITY, DVec3::INFINITY);
         let spec = Obstacle::support(vec![name.to_owned()]);
-        let surface = Surface::new(mesh, name, &spec, bounds, false)?;
+        let surface = Surface::new(mesh, name, &spec, bounds, signed)?;
         let normals = mesh.normals().into_iter().map(|v| v.as_dvec3()).collect();
         Ok(Self { surface, normals })
     }
-
     pub(crate) fn ray(&self, origin: DVec3, dir: DVec3) -> Option<DVec3> {
+        self.segment(origin, dir, f64::INFINITY, (0, usize::MAX))
+    }
+    pub(crate) fn segment(
+        &self,
+        origin: DVec3,
+        dir: DVec3,
+        limit: f64,
+        faces: (usize, usize),
+    ) -> Option<DVec3> {
         let dir = dir.try_normalize()?;
         let inv = dir.signum() / dir.abs().max(DVec3::splat(1e-30));
-        let mut t = f64::INFINITY;
+        let mut t = limit;
         Ray {
+            faces,
             origin,
             dir,
             inv,
             bias: 0.,
         }
         .trace(&self.surface, 0, &mut t);
-        t.is_finite().then(|| origin + dir * t)
+        (t < limit).then(|| origin + dir * t)
     }
 
     pub(crate) fn sample(&self, p: DVec3) -> Result<(DVec3, DVec3)> {
@@ -551,6 +597,9 @@ impl Projector {
         Ok((h.point, h.normal))
     }
     pub(crate) fn anchor(&self, p: DVec3) -> Result<Projection> {
+        Ok(self.projection(self.nearest(p)?))
+    }
+    fn nearest(&self, p: DVec3) -> Result<Nearest> {
         ensure!(p.is_finite(), "nonfinite projection point");
         let mut best = Nearest {
             point: DVec3::ZERO,
@@ -561,21 +610,62 @@ impl Projector {
         let s = &self.surface;
         s.query(p, 0, &mut best);
         ensure!(best.triangle != usize::MAX, "no nearest triangle");
+        Ok(best)
+    }
+    pub(crate) fn aligned(&self, p: DVec3, n: DVec3, distance: f64) -> Option<Projection> {
+        let mut best = Nearest {
+            point: DVec3::ZERO,
+            feature: Feature::Face,
+            distance2: distance * distance,
+            triangle: usize::MAX,
+        };
+        self.surface
+            .query_where(p, 0, &mut best, &|t| t.normal.dot(n) >= 0.5);
+        (best.triangle != usize::MAX).then(|| self.projection(best))
+    }
+    pub(crate) fn oriented_sample(
+        &self,
+        p: DVec3,
+        n: DVec3,
+        limit: f64,
+        valid: impl Fn(&Projection) -> bool,
+    ) -> Option<Projection> {
+        let s = &self.surface;
+        let mut best = Nearest {
+            point: DVec3::ZERO,
+            feature: Feature::Face,
+            distance2: limit * limit,
+            triangle: usize::MAX,
+        };
+        s.query_where(p, 0, &mut best, &|t| {
+            if t.normal.dot(n) <= 0. {
+                return false;
+            }
+            let (point, _) = t.closest(p, &s.positions);
+            let triangle = t.vertices.map(|i| s.positions[i]);
+            valid(&self.interpolate(t, triangle, point))
+        });
+        (best.triangle != usize::MAX).then(|| self.projection(best))
+    }
+    fn projection(&self, best: Nearest) -> Projection {
+        let s = &self.surface;
         let tri = &s.triangles[best.triangle];
-        let [a, b, c] = tri.vertices.map(|v| s.positions[v]);
+        self.interpolate(tri, tri.vertices.map(|v| s.positions[v]), best.point)
+    }
+    fn interpolate(&self, tri: &Triangle, [a, b, c]: [DVec3; 3], point: DVec3) -> Projection {
         let [i, j, k] = tri.vertices.map(|v| self.normals[v]);
         let n = (b - a).cross(c - a);
-        let d = best.point - a;
+        let d = point - a;
         let y = d.cross(c - a).dot(n) / n.length_squared();
         let z = (b - a).cross(d).dot(n) / n.length_squared();
         let normal = (i * (1. - y - z) + j * y + k * z).normalize_or(tri.normal);
-        Ok(Projection {
-            point: best.point,
+        Projection {
+            point,
             normal,
             face: tri.face,
             barycentric: [1. - y - z, y, z],
             triangle: [a, b, c],
-        })
+        }
     }
 }
 
@@ -643,6 +733,7 @@ pub(crate) fn obscurance(
                         let dir = x * sample.x + y * sample.y + n * sample.z;
                         let inv = dir.signum() / dir.abs().max(DVec3::splat(1e-30));
                         let ray = Ray {
+                            faces: (0, usize::MAX),
                             origin,
                             dir,
                             inv,
@@ -687,6 +778,29 @@ mod tests {
         serde_json::from_value(v).unwrap()
     }
 
+    #[test]
+    fn projection_rejects_the_closest_incompatible_sample() {
+        let mut mesh = panel().remove("plane").unwrap();
+        let mut upper = mesh.clone();
+        for p in &mut upper.p {
+            p.z += 1.;
+        }
+        mesh.append(&upper);
+        let proj = Projector::new(&mesh, "sample").unwrap();
+        let valid = |p: &Projection| p.face >= 2;
+        let p = proj
+            .oriented_sample(DVec3::ZERO, DVec3::Z, 2., valid)
+            .unwrap();
+        assert_eq!(p.point, DVec3::Z);
+        assert!(
+            proj.oriented_sample(DVec3::ZERO, DVec3::Z, 0.5, valid)
+                .is_none()
+        );
+        assert!(
+            proj.oriented_sample(DVec3::ZERO, -DVec3::Z, 2., valid)
+                .is_none()
+        );
+    }
     #[test]
     fn clearance_includes_free_space_and_respects_query_bounds() {
         let mut surfaces = panel();

@@ -1,0 +1,11 @@
+{
+  "schema": "rig",
+  "joints.order": "parent_index<child_index",
+  "joints.roots": 1,
+  "limits_deg": "lo<=0<=hi",
+  "pose": "intrinsic_XYZ_deg",
+  "pose.reserved": "Rest",
+  "weights": ["nonnegative", "count<=4", "abs(sum-1)<1e-4"],
+  "weights.order": "rest_vertex",
+  "rigid.field": false
+}

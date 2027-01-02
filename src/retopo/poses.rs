@@ -124,7 +124,7 @@ struct Sample {
 }
 
 #[derive(Default)]
-pub(super) struct Suite(Vec<Test>);
+pub(crate) struct Suite(Vec<Test>);
 impl Suite {
     pub fn read(path: &Path, parts: &Objects) -> Result<Self> {
         let goals: Vec<Goal> = serde_json::from_slice(&fs::read(path)?)?;
@@ -384,6 +384,8 @@ impl Options {
                 let data = super::Indexed {
                     name: key.clone(),
                     shading_normals: posed.normals(),
+                    finish: m.finish.clone(),
+                    cleanup_plan: None,
                     positions: posed.p,
                     triangles: posed.f,
                     mask: m.mask.clone(),
@@ -404,7 +406,7 @@ impl Options {
                     edits,
                 }],
             };
-            super::save(&project, path)?;
+            crate::project::create(&project, path)?;
             report["snapshot"] = json!(path);
         }
         println!("{report}");

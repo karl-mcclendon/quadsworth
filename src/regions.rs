@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use glam::{DVec3, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize, Clone, Copy, Debug)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Anchor {
     Vertex {
@@ -15,7 +15,7 @@ pub enum Anchor {
     },
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Region {
     pub object: String,
@@ -92,16 +92,46 @@ pub(crate) fn nearest(vertices: [DVec3; 3], point: DVec3) -> Option<(f64, [f64; 
     Some(best)
 }
 
+pub fn finding(mesh: &Mesh, object: &str, anchor: Anchor, radius_mm: f32) -> Result<Region> {
+    let face = match anchor {
+        Anchor::Triangle { triangle, .. } => mesh.f.get(triangle),
+        Anchor::Vertex { vertex } => mesh.f.iter().find(|f| f.contains(&vertex)),
+    }
+    .context("finding has no incident face")?;
+    let [a, b, c] = face.map(|i| mesh.p[i as usize]);
+    let span = a.distance(b).max(b.distance(c)).max(c.distance(a));
+    let radius_mm = radius_mm.max(span * 1.1);
+    check(object, radius_mm)?;
+    Ok(Region {
+        object: object.into(),
+        topology: topology(mesh)?,
+        anchor,
+        radius_mm,
+    })
+}
+
 pub fn pin(mesh: &Mesh, object: &str, point: Vec3, radius_mm: f32) -> Result<Region> {
     check(object, radius_mm)?;
     ensure!(
         point.is_finite() && mesh.p.iter().all(|p| p.is_finite()),
         "invalid region coordinates"
     );
-    let topology = topology(mesh)?;
+    Ok(Region {
+        object: object.to_owned(),
+        topology: topology(mesh)?,
+        anchor: closest(mesh, point)?,
+        radius_mm,
+    })
+}
+
+pub fn closest(mesh: &Mesh, point: Vec3) -> Result<Anchor> {
     let mut best = f64::INFINITY;
     let mut anchor = None;
     for (triangle, face) in mesh.f.iter().enumerate() {
+        ensure!(
+            face.iter().all(|&i| (i as usize) < mesh.p.len()),
+            "invalid vertex index"
+        );
         let vertices = face.map(|i| mesh.p[i as usize].as_dvec3());
         if let Some((distance, weights)) = nearest(vertices, point.as_dvec3())
             && distance < best
@@ -116,12 +146,7 @@ pub fn pin(mesh: &Mesh, object: &str, point: Vec3, radius_mm: f32) -> Result<Reg
             });
         }
     }
-    Ok(Region {
-        object: object.to_owned(),
-        anchor: anchor.context("region needs a nondegenerate surface triangle")?,
-        topology,
-        radius_mm,
-    })
+    anchor.context("region needs a nondegenerate surface triangle")
 }
 
 pub fn resolve(parts: &Objects, region: &Region) -> Result<Resolved> {
@@ -134,11 +159,21 @@ pub fn resolve(parts: &Objects, region: &Region) -> Result<Resolved> {
         topology(mesh)? == region.topology,
         "topology changed for region object {name}, pin the region again"
     );
-    let (center, normal) = match region.anchor {
+    let (center, normal) = interpolate(mesh, &mesh.normals(), region.anchor)?;
+    Ok(Resolved {
+        center,
+        normal,
+        radius_mm: region.radius_mm,
+        object: name.clone(),
+    })
+}
+
+pub fn interpolate(mesh: &Mesh, normals: &[Vec3], anchor: Anchor) -> Result<(Vec3, Vec3)> {
+    let (center, normal) = match anchor {
         Anchor::Vertex { vertex } => {
             let i = vertex as usize;
             let center = *mesh.p.get(i).context("region vertex out of bounds")?;
-            (center, mesh.normals()[i])
+            (center, normals[i])
         }
         Anchor::Triangle {
             triangle,
@@ -159,7 +194,6 @@ pub fn resolve(parts: &Objects, region: &Region) -> Result<Resolved> {
                 .try_normalize()
                 .context("region triangle has collapsed")?;
             let [u, v, w] = barycentric.map(|x| x / total);
-            let normals = mesh.normals();
             let [na, nb, nc] = tri.map(|i| normals[i as usize]);
             (
                 a * u + b * v + c * w,
@@ -168,14 +202,12 @@ pub fn resolve(parts: &Objects, region: &Region) -> Result<Resolved> {
         }
     };
     ensure!(center.is_finite(), "invalid region center");
-    Ok(Resolved {
+    Ok((
         center,
-        normal: normal
+        normal
             .try_normalize()
             .context("region has no surface normal")?,
-        radius_mm: region.radius_mm,
-        object: name.clone(),
-    })
+    ))
 }
 
 pub fn mask(

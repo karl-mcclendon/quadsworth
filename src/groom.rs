@@ -16,7 +16,9 @@ use std::{
     f32::consts::{PI, TAU},
 };
 
-#[derive(Clone, Copy, Default, clap::ValueEnum, Serialize, Deserialize, PartialEq)]
+#[derive(
+    schemars::JsonSchema, Clone, Copy, Default, clap::ValueEnum, Serialize, Deserialize, PartialEq,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Detail {
     Game,
@@ -25,7 +27,7 @@ pub enum Detail {
     Studio,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Groom {
     name: String,
@@ -37,21 +39,24 @@ pub struct Groom {
     simulation: Option<Simulation>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Region {
     name: String,
     surface: Option<String>,
+    #[schemars(with = "[f32; 3]")]
     color: Vec3,
     guides: Vec<Guide>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Guide {
     name: String,
     path: Vec<[f32; 5]>,
+    #[schemars(with = "[f32; 3]")]
     outward: Vec3,
+    #[schemars(with = "Option<Vec<[f32; 3]>>")]
     normals: Option<Vec<Vec3>>,
     #[serde(default)]
     twist_deg: f32,
@@ -66,13 +71,15 @@ struct Guide {
     flyaway_mm: f32,
     clumping: Option<f32>,
     fiber_radius_mm: Option<f32>,
+    #[schemars(with = "Option<[f32; 3]>")]
     color: Option<Vec3>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Simulation {
     steps: usize,
+    #[schemars(with = "[f64; 3]")]
     acceleration: DVec3,
     stiffness: f64,
     damping: f64,
@@ -348,6 +355,34 @@ fn valid_name(name: &str) -> bool {
 }
 
 impl Groom {
+    fn layers(&self, base: &str, g: &Guide) -> Vec<(Layer, String)> {
+        let mut layers = vec![(Layer::Mass, base.to_string())];
+        if self.detail != Detail::Game {
+            let n = g.children.unwrap_or(2);
+            layers.extend((0..n).map(|i| (Layer::Child(i, n), format!("{base}_s{}", i + 1))));
+        }
+        if self.detail == Detail::Studio {
+            let n = g.fibers.unwrap_or(8);
+            layers.extend((0..n).map(|i| (Layer::Fiber(i, n), format!("{base}_f{}", i + 1))));
+        }
+        layers
+    }
+    pub(crate) fn families(&self) -> Vec<(String, String, usize)> {
+        let mut out = vec![];
+        for region in &self.regions {
+            for g in &region.guides {
+                let base = format!("{}_{}_{}", self.name, region.name, g.name);
+                for (layer, name) in self.layers(&base, g) {
+                    out.push((
+                        name,
+                        base.clone(),
+                        layer.counts(self.detail, g.ridges.unwrap_or(5)).0,
+                    ));
+                }
+            }
+        }
+        out
+    }
     fn generate(&self, parts: &Objects, positions: bool) -> Result<(Objects, Deformation)> {
         ensure!(
             valid_name(&self.name) && !self.regions.is_empty(),
@@ -429,16 +464,6 @@ impl Groom {
         } in strands
         {
             let sections = g.sections(&x).with_context(|| base.clone())?;
-            let children = if self.detail == Detail::Game {
-                0
-            } else {
-                g.children.unwrap_or(2)
-            };
-            let fibers = if self.detail == Detail::Studio {
-                g.fibers.unwrap_or(8)
-            } else {
-                0
-            };
             let mut emit = |layer: Layer, name: String| -> Result<()> {
                 ensure!(!parts.contains_key(&name), "duplicate object {name}");
                 let (cols, steps) = layer.counts(self.detail, g.ridges.unwrap_or(5));
@@ -457,12 +482,14 @@ impl Groom {
                     .with_context(|| name.clone())?;
                 scene::insert(&mut out, &name, mesh)
             };
-            emit(Layer::Mass, base.clone())?;
-            for i in 0..children {
-                emit(Layer::Child(i, children), format!("{base}_s{}", i + 1))?;
-            }
-            for i in 0..fibers {
-                emit(Layer::Fiber(i, fibers), format!("{base}_f{}", i + 1))?;
+            let layers = self.layers(&base, g);
+            let children = layers
+                .iter()
+                .filter(|(l, _)| matches!(l, Layer::Child(..)))
+                .count();
+            let fibers = layers.len() - 1 - children;
+            for (layer, name) in layers {
+                emit(layer, name)?;
             }
             let shift = x
                 .iter()

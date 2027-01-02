@@ -14,8 +14,9 @@ const clay = new T.MeshStandardMaterial({ color: 0xd2d1cc, roughness: 0.77, side
 const normals = new T.MeshNormalMaterial({ side: T.DoubleSide })
 const wire = new T.MeshBasicMaterial({ color: 0x98cbda, wireframe: true })
 class FiberLighting extends T.PhysicalLightingModel {
-  constructor(fiber) {
-    super()
+  constructor(fiber, direction, sheen) {
+    super(false, sheen)
+    this.direction = direction
     this.fiber = fiber
   }
   direct({ lightDirection: l, lightColor, reflectedLight }) {
@@ -23,7 +24,8 @@ class FiberLighting extends T.PhysicalLightingModel {
     const n = T.normalView
     const v = T.positionViewDirection
     const h = v.add(l).normalize()
-    const axis = T.bitangentView.sub(n.mul(n.dot(T.bitangentView))).normalize()
+    const guide = this.direction ?? T.bitangentView
+    const axis = guide.sub(n.mul(n.dot(guide))).normalize()
     const width = T.roughness.pow(2).mul(0.34).add(0.045)
     const shift = (shift_deg * Math.PI) / 180
     const lobe = (angle, spread) => {
@@ -44,15 +46,71 @@ class FiberLighting extends T.PhysicalLightingModel {
   }
 }
 
+const grain = T.wgslFn(`fn grain(p: vec4f, period: f32) -> vec2f {
+  let radius = length(p.xy);
+  let theta = atan2(p.y, p.x + 0.000001);
+  let bands = round(p.w);
+  let wrap = bands > 0.0;
+  let angle = select(6.2831853*p.x/period,theta*bands,wrap);
+  let bend = 0.45*sin(0.22*p.z+sin(theta*5.0))+0.23*sin(p.z*0.53+2.0*theta);
+  let a = angle+bend;
+  let b = select(1.73*angle,theta*round(1.73*bands),wrap)+1.5*bend+1.7;
+  let c = select(0.41*angle,theta*max(1.0,round(0.41*bands)),wrap)+0.8*bend+3.1;
+  let pixel = max(length(dpdx(p.xy)),length(dpdy(p.xy)));
+  let width = select(pixel/period,pixel*bands/(6.2831853*max(radius,0.05)),wrap);
+  let fade = (vec3f(1.0)-smoothstep(vec3f(0.14),vec3f(0.52),width*vec3f(1.0,1.73,0.41))) * vec3f(0.51,0.22,0.27);
+  let phase = vec3f(a,b,c);
+  return vec2f(dot(fade,sin(phase)),dot(fade,cos(phase)));
+}`)
+
+const normalVariance = T.wgslFn(`fn normalVariance(n: vec3f) -> f32 {
+  let dx = dpdx(n);
+  let dy = dpdy(n);
+  let unresolved = max(0.0, 1.0 - length(n));
+  return min(0.25, 0.5 * unresolved + 0.08 * (dot(dx, dx) + dot(dy, dy)));
+}`)
+
 function studioMaterial(material) {
-  const fiber = material.userData.quadsworth_fiber
-  if (!fiber) return material
-  const { secondary, shift_deg, backlight } = fiber
-  if (![secondary, backlight, shift_deg].every(Number.isFinite)) throw Error('Invalid fiber material')
+  const directional = material.userData.quadsworth_directional
+  const fiber = directional?.fiber ?? material.userData.quadsworth_fiber
+  const micro = directional?.micro
+  for (const texture of Object.values(material)) {
+    if (texture?.isTexture && texture.generateMipmaps) texture.anisotropy = 8
+  }
+  if (!fiber && !micro && !material.normalMap) return material
   const result = Object.assign(new T.MeshPhysicalNodeMaterial(), material)
-  result.setupLightingModel = () => new FiberLighting(fiber)
+  if (material.normalMap) {
+    const normal = T.texture(material.normalMap).xyz.mul(2).sub(1)
+    result.roughnessNode = T.materialRoughness.pow(4).add(normalVariance(normal)).clamp().sqrt().sqrt()
+  }
+  let direction
+  if (directional) {
+    const guide = T.attribute('_qw_axis', 'vec3').transformDirection(T.modelViewMatrix)
+    direction = guide
+    if (material.anisotropyMap) {
+      const map = T.texture(material.anisotropyMap)
+      const cross = map.xy.mul(2).sub(1)
+      const strand = T.bitangentView.mul(cross.x).sub(T.tangentView.mul(cross.y))
+      const alignment = strand.dot(guide)
+      const aligned = strand.mul(alignment.sign())
+      const confidence = map.z.mul(2).clamp().mul(cross.length().clamp()).mul(alignment.abs().mul(4).clamp())
+      direction = guide.mul(confidence.oneMinus()).add(aligned.mul(confidence)).normalize()
+    }
+    if (micro) {
+      const { period_mm, contrast, slope } = micro
+      if (![period_mm, contrast, slope].every(Number.isFinite) || period_mm <= 0) throw Error('Invalid directional microdetail')
+      const pattern = grain(T.attribute('_qw_detail', 'vec4'), T.float(period_mm))
+      result.colorNode = T.materialColor.mul(pattern.x.mul(contrast).add(1))
+      result.normalNode = T.materialNormal.add(guide.cross(T.materialNormal).mul(pattern.y.mul(slope))).normalize()
+    }
+  }
+  if (fiber) {
+    const { secondary, backlight, shift_deg } = fiber
+    if (![secondary, backlight, shift_deg].every(Number.isFinite)) throw Error('Invalid fiber material')
+    result.setupLightingModel = () => new FiberLighting(fiber, direction, result.useSheen)
+  }
   const key = result.customProgramCacheKey.bind(result)
-  result.customProgramCacheKey = () => key() + ':' + [secondary, shift_deg, backlight].join(',')
+  result.customProgramCacheKey = () => key() + ':' + JSON.stringify({ fiber, micro, directional })
   return result
 }
 
@@ -146,7 +204,7 @@ export async function createRenderer(canvas, fail) {
   if (!renderer.backend.isWebGPUBackend) throw new Error('WebGPU initialization failed')
   renderer.backend.device.addEventListener('uncapturederror', (event) => fail(event.error))
   renderer.backend.device.lost.then((info) => fail(Error(info.message || 'WebGPU device lost')))
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.65))
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
   renderer.toneMapping = T.ACESFilmicToneMapping
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = T.PCFShadowMap

@@ -30,13 +30,13 @@ fn settle_dry_run_replay_and_rejection() {
     assert_eq!(sim["hinges"], 1);
     assert_eq!(sim["positions_mm"][2], json!([-10., 29., 16.]));
     run("new a.qw --segments 16", true);
-    let orig = fs::read(dir.join("a.qw")).unwrap();
+    let orig = fs::read(dir.join("a.qw/project.json")).unwrap();
     let dry = run("apply a.qw batch.json --grouped --dry-run", true);
     assert_eq!(
         dry["deformations"]["1"]["simulations"][0]["max_error_mm"],
         sim["max_error_mm"]
     );
-    assert_eq!(fs::read(dir.join("a.qw")).unwrap(), orig);
+    assert_eq!(fs::read(dir.join("a.qw/project.json")).unwrap(), orig);
     run("apply a.qw batch.json --grouped", true);
     run("export a.qw saved.glb", true);
     run("undo a.qw", true);
@@ -47,9 +47,9 @@ fn settle_dry_run_replay_and_rejection() {
         fs::read(dir.join("saved.glb")).unwrap(),
         fs::read(dir.join("replay.glb")).unwrap()
     );
-    let after = fs::read(dir.join("a.qw")).unwrap();
+    let after = fs::read(dir.join("a.qw/project.json")).unwrap();
     run("apply a.qw batch.json", false);
-    assert_eq!(fs::read(dir.join("a.qw")).unwrap(), after);
+    assert_eq!(fs::read(dir.join("a.qw/project.json")).unwrap(), after);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -114,7 +114,7 @@ fn sewn_preview_contacts_and_replay() {
     let mut p: Value = serde_json::from_str(include_str!("../examples/canopy.json")).unwrap();
     fs::write(dir.join("pattern.json"), p.to_string()).unwrap();
     run("new form.qw --segments 24", true);
-    let original = fs::read(dir.join("form.qw")).unwrap();
+    let original = fs::read(dir.join("form.qw/project.json")).unwrap();
     let result = run("tailor form.qw pattern.json --positions", true);
     assert_eq!(result["environment"]["surfaces"], 1);
     assert!(result["environment"]["contacts"].as_u64().unwrap() > 0);
@@ -125,7 +125,10 @@ fn sewn_preview_contacts_and_replay() {
             < 0.001
     );
     assert_eq!(result["node_ids"]["west"][3], result["node_ids"]["east"][2]);
-    assert_eq!(fs::read(dir.join("form.qw")).unwrap(), original);
+    assert_eq!(
+        fs::read(dir.join("form.qw/project.json")).unwrap(),
+        original
+    );
     fs::write(dir.join("batch.json"), json!([{"tailor":p}]).to_string()).unwrap();
     run("apply form.qw batch.json", true);
     run("export form.qw a.glb", true);
@@ -139,9 +142,9 @@ fn sewn_preview_contacts_and_replay() {
     );
     p["name"] = json!("second");
     p["obstacles"][0]["objects"] = json!(["absent"]);
-    let saved = fs::read(dir.join("form.qw")).unwrap();
+    let saved = fs::read(dir.join("form.qw/project.json")).unwrap();
     fs::write(dir.join("batch.json"), json!([{"tailor":p}]).to_string()).unwrap();
     run("apply form.qw batch.json", false);
-    assert_eq!(fs::read(dir.join("form.qw")).unwrap(), saved);
+    assert_eq!(fs::read(dir.join("form.qw/project.json")).unwrap(), saved);
     fs::remove_dir_all(dir).unwrap();
 }

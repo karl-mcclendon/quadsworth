@@ -9,23 +9,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path};
 
-#[derive(Deserialize)]
+#[derive(schemars::JsonSchema, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Suite {
+pub(crate) struct Suite {
     checks: Vec<Check>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Check {
     name: String,
     under: Vec<String>,
     cover: Vec<String>,
     region: Option<Region>,
+    #[schemars(with = "Option<[f32; 3]>")]
     center_mm: Option<Vec3>,
     rect_mm: Option<[f32; 4]>,
     radius_mm: Option<f32>,
+    #[schemars(with = "[f32; 3]")]
     direction: Vec3,
+    #[schemars(with = "[f32; 3]")]
     up: Vec3,
     #[serde(default)]
     tilt_deg: f32,

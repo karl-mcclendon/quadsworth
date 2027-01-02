@@ -23,6 +23,9 @@
       <strong>Quadsworth</strong><span class="slash">/</span><b id="name">Opening model</b
       ><span id="live">Loading</span>
       <div class="space"></div>
+      <select id="variant" aria-label="Project variant" hidden></select>
+      <select id="pose" aria-label="Rig pose" hidden></select>
+      <button id="bones" hidden aria-pressed="false" title="Show joint hierarchy">Skeleton</button>
       <button id="compare" hidden>Compare</button>
       <button data-panel="objects" data-icon="layers" title="Objects (O)">Objects</button>
       <button data-panel="studio" data-icon="sliders" title="Lighting, saved views and regions">Scene</button>
@@ -38,6 +41,7 @@
         <circle hidden />
         <circle hidden />
         <text hidden />
+        <g id="skeleton" hidden><path /><path /></g>
       </svg>
       <nav id="rail" class="plate">
         <button data-tool="select" data-icon="pointer" title="Orbit and select (V)" class="active"></button>

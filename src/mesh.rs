@@ -1,12 +1,13 @@
 use anyhow::{Context, Result, bail, ensure};
 use clap::ValueEnum;
-use glam::{Vec2, Vec3};
+use glam::{DVec3, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, str::FromStr};
 
 pub const SIZE: u32 = 1024;
-#[derive(Copy, Clone, Debug, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Copy, Clone, Debug, Serialize, Deserialize)]
 pub struct Frame {
+    #[schemars(with = "[f32; 3]")]
     pub center: Vec3,
     pub span: f32,
 }
@@ -59,6 +60,8 @@ impl View {
 pub struct Deformation {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub simulations: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shape_reports: Vec<serde_json::Value>,
     pub changed_vertices: usize,
     pub max_move_mm: f32,
     pub max_error_mm: f64,
@@ -73,6 +76,7 @@ pub struct Mesh {
     pub frame: Option<Frame>,
     pub colors: Vec<Vec3>,
     pub sphere: Option<(Vec3, f32)>,
+    pub finish: Option<crate::normals::Finish>,
     pub shading: Option<(blake3::Hash, Vec<Vec3>)>,
 }
 
@@ -93,6 +97,29 @@ pub fn parse_vec(s: &str) -> Result<Vec3> {
         "expected X,Y,Z in mm"
     );
     Ok(Vec3::from_slice(&v))
+}
+
+fn nonzero(a: DVec3, b: DVec3, c: DVec3, depth: usize) -> bool {
+    if a.length_squared().min(c.length_squared()) <= 1e-22 {
+        return false;
+    }
+    let closest = a.min(b).min(c).max(DVec3::ZERO) + a.max(b).max(c).min(DVec3::ZERO);
+    if closest.length_squared() > 1e-22 {
+        return true;
+    }
+    if depth == 0 {
+        return false;
+    }
+    let (l, r) = ((a + b) * 0.5, (b + c) * 0.5);
+    let m = (l + r) * 0.5;
+    nonzero(a, l, m, depth - 1) && nonzero(m, r, c, depth - 1)
+}
+
+pub(crate) fn regular_motion(before: [DVec3; 3], after: [DVec3; 3]) -> bool {
+    let [a, b, c] = before;
+    let [d, e, f] = after;
+    let (u, v, s, t) = (b - a, c - a, e - d, f - d);
+    nonzero(u.cross(v), (u.cross(t) + s.cross(v)) * 0.5, s.cross(t), 16)
 }
 
 impl Mesh {
@@ -226,7 +253,7 @@ impl Mesh {
     }
     pub fn deform(&mut self, points: Vec<Vec3>) -> Result<Deformation> {
         ensure!(
-            points.iter().all(|p| p.is_finite()),
+            points.len() == self.p.len() && points.iter().all(|p| p.is_finite()),
             "non-finite deformation"
         );
         let mut stats = Deformation::default();
@@ -252,7 +279,9 @@ impl Mesh {
                 "deformation collapses or turns a triangle near {a}, broaden the support or reduce displacement"
             );
         }
+        crate::crossings::Guard::check_motion(self, &points)?;
         self.sphere = None;
+        self.shading = None;
         self.p = points;
         Ok(stats)
     }

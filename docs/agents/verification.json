@@ -1,0 +1,22 @@
+{
+  "schema": "verify",
+  "default_plan": "project/verify.json",
+  "path_base": "plan.parent",
+  "goals": "active_requirements+plan.checks",
+  "goal.bounds": "min!=null||max!=null",
+  "goal.name": "unique",
+  "goal.evidence": "results.goals.checks[].evidence",
+  "goal.order": "descending_penalty",
+  "goal.metrics": "capabilities.measurements",
+  "topology.zero": ["nonmanifold_edges","inverted_objects","degenerate_faces","inconsistent_edges"],
+  "self_intersections.zero": "pairs",
+  "self_intersections.metric": "transverse_triangle_pairs_per_object_sum",
+  "self_intersections.excluded": ["shared_vertices","touch","coplanar","containment","different_objects"],
+  "self_intersections.epsilon_mm": 0.00001,
+  "self_intersections.motion": "no_new_pair&&length_increase_per_pair_mm<=1e-5",
+  "curvature.signed_peak_curvature": "-2*sum(dot(neighbor-p,normal))/sum(norm(neighbor-p)^2)@max_abs",
+  "closed.extra_zero": "boundary_edges",
+  "unmeasured.passed": false,
+  "soft_goal_failure.passed": false,
+  "rig_evaluation": "separate"
+}

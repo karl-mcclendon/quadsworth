@@ -28,8 +28,8 @@ parts at each of six stations on a route named `rail`.
 ```
 
 The prototype runs once in an isolated local coordinate system.
-Use named `loft`, `sweep` and `sphere` edits, followed as needed by
-`mirror`, `translate`, `transform` or `tint`. These edits can refer only
+Use named `loft`, `sweep`, `stitch` and `sphere` edits, followed as needed
+by `mirror`, `relief`, `transform`, `remap` or `tint`. These edits can refer only
 to objects already created in the prototype. Groups, nested assemblies
 and other operations are rejected.
 

@@ -19,6 +19,16 @@ pub struct AuditOptions {
     pub fail_on_issues: bool,
 }
 
+impl Default for AuditOptions {
+    fn default() -> Self {
+        Self {
+            max_anisotropy: 12.,
+            max_density_ratio: uv::MAX_DENSITY_RATIO,
+            target_texels_mm: None,
+            fail_on_issues: false,
+        }
+    }
+}
 #[derive(Default)]
 struct Stats {
     area: f64,

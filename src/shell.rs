@@ -19,10 +19,11 @@ fn one() -> usize {
     1
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shell {
     name: String,
+    #[schemars(with = "Option<[f32; 3]>")]
     color: Option<Vec3>,
     patches: Vec<Patch>,
     #[serde(default = "weld")]
@@ -34,10 +35,12 @@ pub struct Shell {
     solver: Option<serde_json::Map<String, Value>>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Patch {
+    #[schemars(with = "Option<Vec<Vec<[f32; 3]>>>")]
     rows: Option<Vec<Vec<Vec3>>>,
+    #[schemars(with = "Option<Vec<[f32; 3]>>")]
     points: Option<Vec<Vec3>>,
     triangles: Option<Vec<[u32; 3]>>,
     #[serde(default)]
@@ -321,6 +324,9 @@ impl Shell {
             }
         }
         mesh.check()?;
+        if self.thickness_mm == 0. {
+            crate::crossings::Guard::check_result(&mesh)?;
+        }
         scene::insert(parts, &self.name, mesh)?;
         Ok(report)
     }

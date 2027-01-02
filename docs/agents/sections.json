@@ -1,0 +1,23 @@
+{
+  "schema": "verify",
+  "metric": "section",
+  "plane.axes": ["normalize(along)","normalize(normal)"],
+  "plane.offset": "dot(p-origin,normal_cross_along)",
+  "section_mm": "max_height_mm",
+  "contours": "full_plane",
+  "contours.orientation": "material_left",
+  "contours.closed": "implicit_last_to_first",
+  "turn_deg": "atan2_deg(cross(in,out),dot(in,out))",
+  "signed_curvature_per_mm": "2*cross(in,out)/(norm(in)*norm(out)*norm(in+out))",
+  "scans.order": "height_ascending",
+  "scans.interval_index": "zero_based_per_kind",
+  "wall_mm": "walls_mm[index].end-start",
+  "clearance_mm": "gaps_mm[index].end-start",
+  "cavity_depth_mm": "rim_mm-max(hits_mm)",
+  "undercut_mm": "max(0,mouth.left-interior.left,interior.right-mouth.right)",
+  "undercut.gap": "left<axis_mm<right",
+  "near_mm": "nearest_contour_vertex_with_bend",
+  "deviation_mm": "max(sample_to_opposite_segments_mm,both_directions)",
+  "deviation.samples_per_direction.max": 65536,
+  "unmeasured": ["branch","coplanar_face","orientation_conflict","missing_interval","ambiguous_interval"]
+}

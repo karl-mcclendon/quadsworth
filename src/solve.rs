@@ -1,29 +1,26 @@
-use crate::mesh::{Mesh, parse_vec};
 use anyhow::{Result, ensure};
-use clap::Args;
 use glam::{DVec3, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Serialize, Deserialize, Args)]
+#[derive(schemars::JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[group(id = "SolveArgs")]
 pub struct Solve {
-    #[arg(long)]
     pub object: Option<String>,
-    #[arg(long, value_parser=parse_vec, value_name="X,Y,Z", help="Extent of influence in millimeters")]
+    #[schemars(with = "[f32; 3]")]
     support: Vec3,
-    #[arg(long)]
     #[serde(default)]
     mirror: bool,
-    #[arg(long = "pin", value_name = "POINT")]
     #[serde(default)]
     pins: Vec<String>,
-    #[arg(required=true, value_parser=parse_constraint, value_name="JSON", help=r#"One or more constraints, e.g. '{"at":"tip","relative_to":"rim","z":4}'"#)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection: Option<crate::selection::Selection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    protect: Vec<crate::selection::Selection>,
     constraints: Vec<Constraint>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Constraint {
     at: String,
@@ -31,10 +28,6 @@ struct Constraint {
     x: Option<f64>,
     y: Option<f64>,
     z: Option<f64>,
-}
-
-fn parse_constraint(text: &str) -> Result<Constraint> {
-    Ok(serde_json::from_str(text)?)
 }
 
 struct Equation {
@@ -100,7 +93,17 @@ fn linear(mut rows: Vec<Vec<f64>>) -> Result<Vec<f64>> {
 }
 
 impl Solve {
-    pub fn run(&self, mesh: &mut Mesh) -> Result<crate::mesh::Deformation> {
+    pub fn run(&self, parts: &mut crate::scene::Objects) -> Result<crate::mesh::Deformation> {
+        let active = self.selection.as_ref().map(|s| s.area(parts)).transpose()?;
+        let name = self.object.as_deref().unwrap_or_else(|| {
+            if parts.len() == 1 {
+                parts.keys().next().unwrap()
+            } else {
+                "base"
+            }
+        });
+        let weights = crate::selection::mobility(parts, name, active.as_ref(), &self.protect)?;
+        let mesh = crate::scene::select(parts, self.object.as_deref())?;
         ensure!(
             self.support.is_finite() && self.support.min_element() > 0.,
             "support must be positive"
@@ -136,7 +139,7 @@ impl Solve {
         drop(anchors);
         let scale = self.support.as_dvec3().recip();
         let point = |i: usize| mesh.p[i].as_dvec3() * scale;
-        let free = |i: usize| 1. - mesh.mask[i] as f64;
+        let free = |i: usize| weights[i] as f64;
         let mut coefficients = BTreeMap::<usize, DVec3>::new();
         for axis in 0..3 {
             let active: Vec<_> = equations

@@ -1,0 +1,189 @@
+[
+  {
+    "volume": {
+      "name": "mount",
+      "cell": 0.26,
+      "color": [
+        0.36,
+        0.54,
+        0.65
+      ],
+      "forms": [
+        {
+          "mode": "add",
+          "center": [
+            0,
+            0,
+            0
+          ],
+          "radii": [
+            8,
+            6,
+            4
+          ]
+        },
+        {
+          "mode": "add",
+          "center": [
+            6,
+            0,
+            0
+          ],
+          "end": [
+            10,
+            0,
+            0
+          ],
+          "radii": [
+            3,
+            3.6,
+            3.4
+          ],
+          "blend": 1.5
+        },
+        {
+          "mode": "cut",
+          "center": [
+            9,
+            0,
+            5
+          ],
+          "end": [
+            9,
+            0,
+            -5
+          ],
+          "radii": [
+            1.6,
+            1.6,
+            1.6
+          ],
+          "blend": 0.7,
+          "color": [
+            0.14,
+            0.2,
+            0.24
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "blend": {
+      "object": "mount",
+      "center": [
+        5,
+        0,
+        0
+      ],
+      "radii": [
+        4,
+        6,
+        6
+      ],
+      "max_shift": 0.35,
+      "max_curvature": 0.45,
+      "max_jump": 0.1,
+      "passes": 24,
+      "protect": [
+        {
+          "center": [
+            9,
+            0,
+            0
+          ],
+          "radii": [
+            4,
+            4,
+            8
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "optimize": {
+      "object": "mount",
+      "passes": 3,
+      "curvature_weight": 1,
+      "controls": [
+        {
+          "name": "rise",
+          "center": [
+            0,
+            0,
+            4
+          ],
+          "radii": [
+            6,
+            6,
+            4
+          ],
+          "offset": [
+            0,
+            0,
+            1
+          ]
+        }
+      ],
+      "views": [
+        {
+          "direction": [
+            1,
+            0,
+            0
+          ],
+          "outline_axis": [
+            0,
+            0,
+            1
+          ],
+          "outline": [
+            [
+              0,
+              0,
+              4.5
+            ],
+            [
+              0,
+              1,
+              4.4
+            ]
+          ]
+        },
+        {
+          "direction": [
+            0,
+            0,
+            1
+          ],
+          "light": [
+            1,
+            0,
+            1
+          ],
+          "samples": [
+            {
+              "at": [
+                0,
+                0,
+                4.5
+              ],
+              "depth": true,
+              "shade": 0.71
+            },
+            {
+              "at": [
+                3,
+                0,
+                4
+              ],
+              "shade": 0.93,
+              "shadow": true
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

@@ -1,3 +1,4 @@
+import { fetchIndices, poseData, deform, drawBones } from './rig.js'
 import {
   T,
   createRenderer,
@@ -210,7 +211,38 @@ function mmPerPixel(point) {
   const depth = -meters(point).applyMatrix4(camera.matrixWorldInverse).z
   return (2000 * Math.max(camera.near, depth) * Math.tan((camera.fov * Math.PI) / 360)) / height
 }
+let posedRecords = []
+let activePose = 'Rest'
+let skeletonVisible = false
+function jointMatrices() {
+  return activePose === 'Rest' ? null : model.rig.poses[activePose]
+}
+function showBones(on) {
+  if (typeof on !== 'boolean' || (on && !model.rig)) throw Error('Expected a rig and boolean skeleton state')
+  skeletonVisible = on
+  $('skeleton').toggleAttribute('hidden', !on)
+  $('bones').classList.toggle('active', on)
+  $('bones').setAttribute('aria-pressed', String(on))
+  invalidate()
+}
+let poseRequest = 0
+async function changePose(name) {
+  if (name !== 'Rest' && !Object.hasOwn(model.rig?.poses || {}, name)) throw Error('Unknown rig pose')
+  const request = ++poseRequest
+  const data = await poseData(model.rig, name, fetchData)
+  if (request !== poseRequest) return
+  activePose = name
+  $('pose').value = name
+  deform(posedRecords, data, box)
+  box.getCenter(center)
+  radius = radiusOf(box)
+  measures = []
+  selection = selection?.region ? resolve(selection.region) : null
+  if (!$('inspect').hidden) inspect()
+  lighting()
+}
 function guides() {
+  if (skeletonVisible) drawBones($('skeleton'), model.rig, jointMatrices(), camera, width, height)
   const ctx = $('axes').getContext('2d')
   ctx.clearRect(0, 0, 180, 180)
   ctx.font = 'bold 21px system-ui'
@@ -334,7 +366,7 @@ async function load(nextSide) {
         const name = mesh.name || 'Mesh ' + ++index
         const group = material.split(/[._:/-]/)[0] || material
         let first = 0
-        const ranges = (chunk.ranges || [{ name, count }]).map((r) => {
+        const ranges = (chunk.groups?.[material] || chunk.ranges || [{ name, count }]).map((r) => {
           const bounds = r.bounds
             ? new T.Box3(meters(r.bounds[0]), meters(r.bounds[1]))
             : new T.Box3().setFromObject(mesh)
@@ -347,6 +379,9 @@ async function load(nextSide) {
       })
     }
     if (!records.length) throw Error('No triangle meshes to inspect')
+    await fetchIndices(records, m.rig, fetchData)
+    const nextPose = Object.hasOwn(m.rig?.poses || {}, activePose) ? activePose : 'Rest'
+    const data = await poseData(m.rig, nextPose, fetchData)
     await renderer.backend.device.queue.onSubmittedWorkDone()
     const retired = []
     for (const [id, root] of cache) {
@@ -362,11 +397,17 @@ async function load(nextSide) {
     side = nextSide
     meshes = records.map((r) => r.mesh)
     parts = records.flatMap((r) => r.ranges)
-    box.makeEmpty()
-    for (const { mesh, ranges } of records) {
-      mesh.userData.ranges = ranges
-      for (const r of ranges) box.union(r.bounds)
-    }
+    for (const { mesh, ranges } of records) mesh.userData.ranges = ranges
+    posedRecords = records
+    const names = ['Rest', ...Object.keys(m.rig?.poses || {})]
+    poseRequest++
+    activePose = nextPose
+    $('pose').replaceChildren(...names.map((name) => new Option(name, name)))
+    $('pose').hidden = names.length === 1
+    $('pose').value = activePose
+    $('bones').hidden = !m.rig
+    showBones(skeletonVisible && !!m.rig)
+    deform(records, data, box)
     if (initial && m.only?.length)
       for (const r of parts) {
         if (
@@ -381,6 +422,14 @@ async function load(nextSide) {
     if (initial) fit()
     $('name').textContent = m.name
     document.title = m.name + ' · Quadsworth'
+    $('variant').hidden = !doc.variants.length
+    const variants = doc.variants.map((name) => {
+      const count = Number(name)
+      const label = Number.isSafeInteger(count) && String(count) === name ? count.toLocaleString() : name
+      return new Option(label, name)
+    })
+    $('variant').replaceChildren(new Option('Source', ''), ...variants)
+    $('variant').value = doc.variant
     $('compare').hidden = doc.models.length < 2
     $('compare').textContent = side ? 'B → A' : 'A → B'
     $('compare').title = 'Switch comparison model'
@@ -766,6 +815,8 @@ async function set(value) {
     'rotation',
     'exposure',
     'shadows',
+    'pose',
+    'skeleton',
     'compare',
   ]
   if (!value || !Object.keys(value).length || Object.keys(value).some((k) => !keys.includes(k)))
@@ -779,6 +830,8 @@ async function set(value) {
     if (name && !parts.some((r) => r.name === name)) throw Error('Unknown object ' + name)
   }
   if (value.shadows != null && ![0, 2048, 4096, 8192].includes(value.shadows)) throw Error('Invalid shadow size')
+  if ('pose' in value) await changePose(value.pose)
+  if ('skeleton' in value) showBones(value.skeleton)
   if (value.view === 'fit') fit()
   const p = { ...pose(), ...value.camera }
   if (value.view && value.view !== 'fit') p.direction = directions[value.view]
@@ -821,6 +874,13 @@ function state() {
     rendered_revision: renderedRevision,
     revision,
     model: model?.name,
+    pose: activePose,
+    skinning: model?.rig?.skinning,
+    poses: Object.keys(model?.rig?.poses || {}),
+    joints: model?.rig?.joints.length || 0,
+    skeleton: skeletonVisible,
+    variant: manifest?.variant,
+    variants: manifest?.variants,
     compare: side,
     mode,
     tool,
@@ -848,11 +908,16 @@ async function capture() {
   if (!blob) throw Error('Capture failed')
   return blob
 }
+let pendingVariant
+$('pose').onchange = () => changePose($('pose').value).catch(fail)
+$('bones').onclick = () => showBones(!skeletonVisible)
+$('variant').onchange = () => { pendingVariant = $('variant').value }
 function connect() {
   const ws = new WebSocket(new URL('ws', location.href).href.replace(/^http/, 'ws'))
   function heartbeat() {
     if (ws.readyState !== 1) return
-    ws.send(JSON.stringify({ state: state(), save: dirty ? saved : undefined }))
+    ws.send(JSON.stringify({ state: state(), variant: pendingVariant, save: dirty ? saved : undefined }))
+    pendingVariant = undefined
     dirty = false
   }
   ws.onopen = heartbeat

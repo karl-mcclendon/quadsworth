@@ -583,3 +583,29 @@ impl Registration {
         Ok((r.camera, rect, image, r.ignore))
     }
 }
+
+pub fn verify(parts: &Objects, book: PathBuf, baseline: PathBuf, max_drop: f64) -> Result<Value> {
+    ensure!((0.0..=1.).contains(&max_drop), "invalid allowable IoU drop");
+    let opts = Compare {
+        registration: Registration {
+            book,
+            name: "*".into(),
+        },
+        baseline: Some(baseline),
+        region: None,
+        overlay: None,
+        heatmap: None,
+        opacity: 0.55,
+        rows: None,
+        columns: None,
+        runs: false,
+        errors: 5,
+    };
+    let views = opts.run(parts, &[])?;
+    let results = views.as_object().context("missing view scores")?;
+    ensure!(!results.is_empty(), "no reference views");
+    let passed = results
+        .values()
+        .all(|r| r["iou_delta"].as_f64().is_some_and(|v| v >= -max_drop));
+    Ok(json!({"passed":passed,"views":views}))
+}

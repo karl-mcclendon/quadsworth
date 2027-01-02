@@ -156,8 +156,8 @@ fn review_across_edits() {
     suite["rules"][0]["min"] = json!(100000);
     dir.write("suite.json", &suite);
     assert_eq!(dir.call(&compare, 2)["passed"], false);
-    dir.ok("mark a.qw tip front:512,512");
-    dir.ok(r#"solve a.qw --support 22,22,22 {"at":"tip","z":53}"#);
+    dir.ok(r#"apply a.qw [{"mark":{"name":"tip","at":"front:512,512"}}]"#);
+    dir.ok(r#"apply a.qw [{"solve":{"support":[22,22,22],"constraints":[{"at":"tip","z":53}]}}]"#);
     let edited = dir.ok(cmd);
     assert_eq!(edited["session"]["model_hit"], false);
     assert_eq!(edited["renders"]["sample"]["cache"]["frame_hits"], 0);
@@ -185,7 +185,7 @@ fn review_across_edits() {
         dir.ok(&format!("{plain} --span 75"))["pbr"]["cache"]["frame_hits"],
         0
     );
-    dir.ok("density a.qw 64");
+    dir.ok(r#"apply a.qw [{"density":64}]"#);
     dir.call(cmd, 1);
     dir.ok("daemon stop");
     let standalone = dir.ok("--no-daemon render a.qw b.png --size 96 --shadow-size 256");
@@ -215,8 +215,8 @@ fn audit_and_export_a_pinned_finish() {
     );
     assert_eq!(file["recipes"], 1);
     assert_eq!(file["meshes"], 2);
-    dir.ok("mark object.qw front front:512,512");
-    dir.ok(r#"solve object.qw --support 20,20,20 {"at":"front","z":53}"#);
+    dir.ok(r#"apply object.qw [{"mark":{"name":"front","at":"front:512,512"}}]"#);
+    dir.ok(r#"apply object.qw [{"solve":{"support":[20,20,20],"constraints":[{"at":"front","z":53}]}}]"#);
     let after = dir.ok(audit);
     dir.ok("undo object.qw");
     assert_eq!(dir.ok(audit)["materials"], first["materials"]);
@@ -238,4 +238,66 @@ fn audit_and_export_a_pinned_finish() {
             .unwrap()
             > 0
     );
+}
+
+#[test]
+fn isolated_relief_review_tracks_depth_and_visibility() {
+    let dir = Workspace::new("relief-review");
+    dir.write(
+        "dial.json",
+        &json!([{"sphere":{"name":"dial","segments":128,"radius":30,"center":[0,0,0]}}]),
+    );
+    dir.ok("compose dial.qw dial.json");
+    dir.ok("render dial.qw dial.png --view front --size 128 --shadow-size 256");
+    dir.ok("reference add ref.qref front dial.png --origin 64,64 --scale 0.5625");
+    let mut suite = json!({"version":1,"only":["dial"],"size":96,"shadow_size":256,
+        "isolate":{"target":"dial","center_mm":[0,0,29],"span_mm":36,"direction":[0,0,1]},
+        "landmarks":{"face":{"book":"ref.qref","view":"front","objects":["dial"],"radius_px":1,
+            "points":{"groove":[54,64],"rim":[74,64]},
+            "relations":{"step":{"from":"groove","to":"rim","min_mm":2,"max_mm":5,"same_object":true}}}}});
+    dir.write("suite.json", &suite);
+    let cmd = "review dial.qw --suite suite.json --shadow-mode off --fail-on-regression";
+    let before = dir.call(cmd, 2);
+    assert_eq!(
+        before["landmarks"]["face"]["relations"]["step"]["passed"],
+        false
+    );
+    dir.write("before.json", &before);
+    dir.write("sculpt.json",&json!([{"relief":{"object":"dial","direction":[0,0,1],
+        "guides":[{"points":[[-5.625,0,29,5,-2]]},{"points":[[5.625,-6,29,4,2],[5.625,6,29,4,2]]}]}}]));
+    dir.ok("apply dial.qw sculpt.json");
+    let after = dir.ok(&format!("{cmd} --baseline before.json --out passes"));
+    let detail = &after["landmarks"]["face"];
+    assert_eq!(detail["passed"], true);
+    assert!(
+        detail["relations"]["step"]["error_change_mm"]
+            .as_f64()
+            .unwrap()
+            < -1.
+    );
+    assert_eq!(detail["missing_points"], 0);
+    assert_eq!(after["checks"].as_object().unwrap().len(), 3);
+    let png = fs::read(dir.0.join("passes/isolated-clay.png")).unwrap();
+    let decoder = png::Decoder::new(std::io::Cursor::new(png));
+    assert_eq!(decoder.read_info().unwrap().info().size(), (288, 96));
+    dir.write("region.json", &detail["points"]["rim"]["region"]);
+    dir.write("tracking.json",&json!({"version":1,"size":96,"shadow_size":256,
+        "regions":{"rim":"region.json"},"checks":[{"name":"sample","region":"rim","view":"front","track":true,"span_mm":5}]}));
+    dir.ok("review dial.qw --suite tracking.json");
+    suite["isolate"]["center_mm"] = json!([500, 500, 500]);
+    dir.write("suite.json", &suite);
+    let hidden = dir.call(cmd, 2);
+    assert_eq!(
+        hidden["checks"]["direct"]["appearance"]["coverage"]["target_px"],
+        0
+    );
+    suite["isolate"]["center_mm"] = json!([0, 0, 29]);
+    suite["landmarks"]["face"]["points"]["groove"] = json!([4, 4]);
+    dir.write("suite.json", &suite);
+    let missing = dir.call(cmd, 2);
+    assert_eq!(missing["landmarks"]["face"]["missing_points"], 1);
+    dir.call(&format!("{cmd} --baseline before.json"), 1);
+    suite["isolate"]["direction"] = json!([0, 0, 0]);
+    dir.write("suite.json", &suite);
+    dir.call(cmd, 1);
 }

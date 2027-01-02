@@ -1,0 +1,23 @@
+{
+  "direction":"scene_to_camera",
+  "front":"+Z",
+  "three":"normalize(X+Z)",
+  "profile":"+X",
+  "left":"-X",
+  "back":"-Z",
+  "top":"+Y",
+  "under":"-Y",
+  "sheet":["front","three","profile"],
+  "named_camera":"lighting.views",
+  "review.version":1,
+  "review.paths":"suite.parent",
+  "review.track":"region&&!center_mm",
+  "review.isolate":"only.length>0",
+  "review.baseline":"review_report",
+  "review.passed":"violations.length==0&&unusable.length==0",
+  "coverage.origin":"xor(region,center_mm)",
+  "coverage.rect_mm":["min_right","min_up","max_right","max_up"],
+  "coverage.keep_visible":"min_gap_mm==0",
+  "layout.mapping":"requires_surface",
+  "layout.against":"requires_surface"
+}

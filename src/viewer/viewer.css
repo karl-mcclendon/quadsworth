@@ -270,7 +270,24 @@ select {
   background: #080d1570;
   border: 1px solid var(--border);
   accent-color: var(--accent);
+}
+input,
+label select {
   width: 58%;
+}
+#skeleton {
+  fill: none;
+  stroke-linecap: round;
+}
+#skeleton path + path {
+  stroke: white;
+  stroke-width: 4px;
+}
+#pose,
+#variant {
+  max-width: 12rem;
+  flex: 0 0 auto;
+  cursor: pointer;
 }
 input:not([type='range']) {
   flex: 1;

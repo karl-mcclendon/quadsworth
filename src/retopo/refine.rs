@@ -1,4 +1,4 @@
-use super::{Indexed, audit, metrics, poses::Suite, reduce, save, views::Views};
+use super::{Indexed, audit, metrics, poses::Suite, reduce, views::Views};
 use crate::{
     collider::Projector,
     mesh::{Mesh, parse_vec},
@@ -16,20 +16,49 @@ use std::{
 };
 
 type History = Vec<(u32, u32, f32)>;
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Binding {
     revision: String,
     anchors: Vec<Anchor>,
     collapses: Option<History>,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Anchor {
     face: usize,
     barycentric: [f32; 3],
     signed_offset_mm: f32,
     normal_agreement: f32,
+}
+pub(crate) fn projection_offsets(
+    project: &Project,
+    name: &str,
+    target: &Mesh,
+    source: &Mesh,
+    rev: &str,
+) -> Option<Vec<Vec3>> {
+    let op = project.history[..project.cursor]
+        .iter()
+        .flat_map(Edit::steps)
+        .rev()
+        .find_map(|e| match e {
+            Edit::Indexed(op) | Edit::Replace(op) if op.name == name => Some(op),
+            _ => None,
+        })?;
+    let b = op.surface.as_ref()?;
+    if b.revision != rev || op.triangles != target.f || op.positions != target.p {
+        return None;
+    }
+    b.anchors
+        .iter()
+        .zip(&target.p)
+        .map(|(a, p)| {
+            let [i, j, k] = source.f.get(a.face)?.map(|i| i as usize);
+            let [x, y, z] = a.barycentric;
+            Some(source.p[i] * x + source.p[j] * y + source.p[k] * z - *p)
+        })
+        .collect()
 }
 impl Binding {
     pub fn validate(&self, n: usize) -> Result<()> {
@@ -146,6 +175,8 @@ pub(super) fn indexed(
         marks: m.marks,
         colors: m.colors,
         shading_normals: shading,
+        finish: m.finish,
+        cleanup_plan: None,
         surface: Some(Binding {
             revision: revision.into(),
             anchors,
@@ -514,7 +545,7 @@ impl Refine {
                 name: format!("refine {rev}"),
                 edits,
             });
-            save(&project, &self.output)?;
+            crate::project::create(&project, &self.output)?;
         }
         report.as_object_mut().unwrap().extend(json!({"changed":details,"output":accepted.then_some(&self.output),"source_revision":rev,"target_revision":dst.key.to_hex().to_string(),"triangles_added":added,"correspondence":stats,"appearance":appearance,"contacts":contacts,"after":after,"accepted":accepted,"poses_tested":after_pose["poses_tested"],"deformation":{"before":before_pose,"after":after_pose,"regressions":regressed}}).as_object().unwrap().clone());
         println!("{report}");

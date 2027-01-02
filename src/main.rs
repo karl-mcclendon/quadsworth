@@ -1,28 +1,41 @@
+mod agent;
 mod appearance;
 mod assembly;
+mod bake;
 mod binding;
 mod cache;
 mod clearance;
 mod collider;
+mod construct;
 mod contact;
+mod contours;
 mod coverage;
 mod covering;
 mod crossings;
+mod curves;
 mod daemon;
 mod dependencies;
 mod diagnostics;
+mod distributed;
+mod docs;
 mod features;
+mod field;
 mod fit;
 mod glb;
+mod goals;
 mod gpu_material;
 mod groom;
 mod join;
 mod layers;
 mod material;
 mod mesh;
+mod migrations;
+mod normals;
 mod output;
+mod parametric;
 mod pbr;
 mod probe;
+mod project;
 mod proxy;
 mod quality;
 mod reference;
@@ -33,16 +46,22 @@ mod reference_raster;
 mod regions;
 mod regression;
 mod relations;
+mod relief;
+mod remap;
 mod retopo;
 mod review;
+mod rig;
 mod route;
 mod scene;
 mod sculpt;
 mod section;
+mod selection;
 mod session;
 mod settle;
+mod shape;
 mod shell;
 mod solve;
+mod stitch;
 mod studio;
 mod subdivision;
 mod surface;
@@ -50,6 +69,7 @@ mod swatch;
 #[cfg(test)]
 mod tests;
 mod uv;
+mod verify;
 mod viewer;
 mod wear;
 
@@ -71,6 +91,12 @@ use std::{
     about = "Model and inspect 3D meshes with replayable edits in millimeters"
 )]
 struct Cli {
+    #[arg(
+        long,
+        global = true,
+        help = "Require this exact input revision for a model edit or query"
+    )]
+    if_revision: Option<String>,
     #[command(subcommand)]
     command: Command,
     #[arg(
@@ -125,14 +151,51 @@ struct SelectionPair {
 }
 #[derive(Subcommand)]
 enum Command {
-    #[command(about = "Rebuild triangle topology in an independent editable project")]
+    #[command(about = "Run project requirements, geometry checks and a verification plan")]
+    Verify {
+        file: PathBuf,
+        #[arg(long)]
+        suite: Option<PathBuf>,
+        #[arg(
+            long,
+            help = "Include full per-object measurements and render evidence"
+        )]
+        details: bool,
+    },
+    #[command(about = "Resolve or explicitly reproject a reusable surface selection")]
+    Query { file: PathBuf, spec: PathBuf },
+    #[command(about = "Discover operations by goal or return an edit or measurement schema")]
+    Describe {
+        edit: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "edit",
+            help = "Restrict the goal schema to one metric"
+        )]
+        metric: Option<String>,
+    },
+    #[command(about = "Embedded agent topic index or JSON reference")]
+    Docs { topic: Option<String> },
+    #[command(about = "Upgrade an older project into a new project directory")]
+    Migrate { input: PathBuf, output: PathBuf },
+    #[command(about = "Rebuild triangle topology as an editable project variant")]
     Retopo(retopo::Options),
+    #[command(about = "Inspect or rebuild constrained patches on an editable game mesh")]
+    Cleanup(retopo::cleanup::Options),
+    #[command(about = "Unwrap an editable target and bake a source project onto it")]
+    Bake(bake::Options),
+    #[command(about = "Repair projection and seam errors under a fixed triangle budget")]
+    BakeRepair(bake::Repair),
+    #[command(about = "Classify small details and move eligible geometry into a bake plan")]
+    Details(bake::details::Options),
     #[command(
         about = "Restore detail, subdivide a local patch or refresh surface transfer on an editable target"
     )]
     Refine(retopo::Refine),
     #[command(about = "Measure interpolation error and distortion across test bends")]
     Poses(retopo::poses::Options),
+    #[command(about = "Bind a native skeleton, inspect weights or measure deformed geometry")]
+    Rig(rig::Options),
     #[command(about = "Open a local interactive 3D viewer or inspect a live session")]
     #[command(name = "view")]
     Viewer(viewer::Options),
@@ -244,7 +307,7 @@ enum Command {
         #[arg(long)]
         baseline: Option<PathBuf>,
     },
-    #[command(about = "Measure depth order and separation between two object selections")]
+    #[command(about = "Measure layer separation in a calibrated view")]
     Layers {
         file: PathBuf,
         #[command(flatten)]
@@ -283,7 +346,7 @@ enum Command {
     #[command(about = "Build a new scene from one or more ordered recipe arrays")]
     Compose {
         file: PathBuf,
-        #[arg(required=true,num_args=1..)]
+        #[arg(required=true,num_args=1..,help="Recipe paths, inline JSON arrays, or - for stdin")]
         recipes: Vec<PathBuf>,
         #[arg(long, help = "Keep each recipe as one named undo step")]
         grouped: bool,
@@ -300,24 +363,6 @@ enum Command {
     },
     #[command(about = "Save an independent project with the same history and linked source")]
     Fork { file: PathBuf, output: PathBuf },
-    #[command(about = "Fuse intersecting closed solids into one smooth mesh")]
-    Join {
-        file: PathBuf,
-        #[command(flatten)]
-        join: join::Join,
-        #[arg(long)]
-        dry_run: bool,
-    },
-    #[command(about = "Maintain a named directional gap after subsequent edits")]
-    Clearance {
-        file: PathBuf,
-        #[command(flatten)]
-        rule: clearance::Clearance,
-        #[arg(long)]
-        dry_run: bool,
-    },
-    #[command(about = "Remove a named clearance rule and its displacement")]
-    Release { file: PathBuf, name: String },
     #[command(about = "Audit material coverage, surface mapping and texel density")]
     MaterialAudit {
         file: PathBuf,
@@ -364,8 +409,6 @@ enum Command {
     },
     #[command(about = "Report object names, bounds, landmarks, camera and history")]
     Inspect { file: PathBuf },
-    #[command(about = "Replay at a different initial sphere resolution")]
-    Density { file: PathBuf, segments: u32 },
     #[command(about = "Measure landmarks, xyz:X,Y,Z or VIEW:X,Y points")]
     Pick {
         file: PathBuf,
@@ -375,14 +418,6 @@ enum Command {
         object: Option<String>,
         #[command(flatten)]
         camera: Camera,
-    },
-    #[command(about = "Attach a landmark to a surface vertex")]
-    Mark {
-        file: PathBuf,
-        name: String,
-        at: String,
-        #[arg(long)]
-        object: Option<String>,
     },
     #[command(about = "Measure a vector and distance between two anchor vertices")]
     Measure {
@@ -394,7 +429,9 @@ enum Command {
         #[arg(long)]
         to_object: Option<String>,
     },
-    #[command(about = "Sample a visible cross-section as distance and height pairs in mm")]
+    #[command(
+        about = "Measure ordered plane contours, material intervals and visible heights in mm"
+    )]
     Section {
         file: PathBuf,
         #[command(flatten)]
@@ -406,49 +443,10 @@ enum Command {
         #[arg(long, default_value_t = 33)]
         samples: usize,
     },
-    #[command(about = "Fit a measured section to a target height curve")]
-    Profile {
-        file: PathBuf,
-        #[command(flatten)]
-        profile: section::Profile,
-        #[arg(
-            long,
-            help = "Evaluate and optionally preview without saving the project"
-        )]
-        dry_run: bool,
-    },
-    #[command(about = "Solve absolute coordinates and relative spacing together")]
-    Solve {
-        file: PathBuf,
-        #[command(flatten)]
-        solve: solve::Solve,
-        #[arg(
-            long,
-            help = "Evaluate and optionally preview without saving the project"
-        )]
-        dry_run: bool,
-    },
-    #[command(about = "Finish a surface with smoothing, relief, masks or color")]
-    Stroke {
-        file: PathBuf,
-        #[command(flatten)]
-        stroke: sculpt::Stroke,
-    },
-    #[command(about = "Add a named spherical primitive")]
-    Sphere {
-        file: PathBuf,
-        name: String,
-        #[arg(long,value_parser=parse_vec,allow_hyphen_values=true)]
-        center: Vec3,
-        #[arg(long)]
-        radius: f32,
-        #[arg(long, default_value_t = 128)]
-        segments: u32,
-    },
     #[command(about = "Apply one or more JSON edit arrays as a single transaction")]
     Apply {
         file: PathBuf,
-        #[arg(required=true,num_args=1..)]
+        #[arg(required=true,num_args=1..,help="Recipe paths, inline JSON arrays, or - for stdin")]
         recipes: Vec<PathBuf>,
         #[arg(long, help = "Keep each recipe as one named undo step")]
         grouped: bool,
@@ -457,12 +455,6 @@ enum Command {
             help = "Evaluate and optionally preview without saving the project"
         )]
         dry_run: bool,
-    },
-    #[command(about = "Remove the mask from one object")]
-    Clear {
-        file: PathBuf,
-        #[arg(long)]
-        object: Option<String>,
     },
     #[command(about = "Rewind the edit history")]
     Undo {
@@ -515,15 +507,14 @@ enum Command {
 }
 
 fn save(p: &impl serde::Serialize, path: &Path) -> Result<()> {
-    let data = if path.extension().is_some_and(|ext| ext == "qw") {
-        serde_json::to_vec(p)?
-    } else {
-        serde_json::to_vec_pretty(p)?
-    };
+    write_atomic(path, &serde_json::to_vec_pretty(p)?)
+}
+
+fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     let mut f = fs::File::create_new(&tmp)?;
     let result = f
-        .write_all(&data)
+        .write_all(data)
         .and_then(|_| f.sync_all())
         .and_then(|_| fs::rename(&tmp, path));
     if result.is_err() {
@@ -550,9 +541,30 @@ fn parent(file: &Path) -> &Path {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
 }
-fn main() -> Result<()> {
+fn main() {
+    if let Err(e) = run() {
+        agent::failure(&e);
+        std::process::exit(1)
+    }
+}
+fn run() -> Result<()> {
     use Command::*;
     let cli = Cli::parse();
+    ensure!(
+        cli.if_revision.is_none()
+            || matches!(
+                cli.command,
+                Command::Apply { .. }
+                    | Command::Undo { .. }
+                    | Command::Redo { .. }
+                    | Command::Inspect { .. }
+                    | Command::Query { .. }
+                    | Command::Verify { .. }
+                    | Command::Rig(_)
+                    | Command::Fork { .. }
+            ),
+        "--if-revision is for existing project transactions, inspect or fork"
+    );
     if matches!(
         &cli.command,
         Daemon { .. }
@@ -585,12 +597,71 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let file = match &cli.command {
+        Verify {
+            file,
+            suite,
+            details,
+        } => {
+            ensure!(cli.preview.is_none(), "verify returns JSON only");
+            let mut out = verify::run(
+                file,
+                suite.as_deref(),
+                cli.if_revision.as_deref(),
+                cli.no_cache,
+            )?;
+            if !details {
+                verify::compact(&mut out);
+            }
+            println!("{out}");
+            if out["passed"] != true {
+                std::process::exit(2);
+            }
+            return Ok(());
+        }
+        Docs { topic } => {
+            println!("{}", docs::read(topic.as_deref())?);
+            return Ok(());
+        }
+        Describe { edit, metric } => {
+            let schema = match metric {
+                Some(name) => agent::describe_metric(name)?,
+                None => agent::describe(edit.as_deref())?,
+            };
+            println!("{schema}");
+            return Ok(());
+        }
+        Migrate { input, output } => {
+            ensure!(cli.preview.is_none(), "use render on the migrated project");
+            migrations::migrate(input, output)?;
+            println!(
+                "{}",
+                json!({"file":output, "version":scene::Project::VERSION})
+            );
+            return Ok(());
+        }
+        Rig(opts) => {
+            ensure!(cli.preview.is_none(), "use view for rig inspection");
+            return opts.run(cli.no_cache, cli.if_revision.as_deref());
+        }
         Poses(opts) => {
             ensure!(cli.preview.is_none(), "use render on a pose snapshot");
             return opts.run(cli.no_cache);
         }
+        Cleanup(opts) => return opts.run(cli.no_cache),
         Refine(opts) => {
             ensure!(cli.preview.is_none(), "use render on the new project");
+            return opts.run(cli.no_cache);
+        }
+        BakeRepair(opts) => {
+            ensure!(cli.preview.is_none(), "open the baked target with view");
+            return opts.run(cli.no_cache);
+        }
+        Bake(opts) => {
+            ensure!(cli.preview.is_none(), "open the baked target with view");
+            return opts.run(cli.no_cache);
+        }
+        Details(opts) => {
+            ensure!(cli.preview.is_none(), "render the new target separately");
             return opts.run(cli.no_cache);
         }
         Retopo(opts) => {
@@ -609,13 +680,7 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Simulate { spec, positions } => {
-            let input: settle::Settle = if spec == Path::new("-") {
-                serde_json::from_reader(std::io::stdin().lock())?
-            } else {
-                serde_json::from_slice(
-                    &fs::read(spec).with_context(|| spec.display().to_string())?,
-                )?
-            };
+            let input: settle::Settle = agent::read(spec)?;
             println!("{}", input.simulate(*positions)?);
             return Ok(());
         }
@@ -623,7 +688,8 @@ fn main() -> Result<()> {
             println!("{}", action.run()?);
             return Ok(());
         }
-        Diagnose { file, .. }
+        Query { file, .. }
+        | Diagnose { file, .. }
         | Groom { file, .. }
         | Tailor { file, .. }
         | Proxy { file, .. }
@@ -636,30 +702,26 @@ fn main() -> Result<()> {
         | Compose { file, .. }
         | New { file, .. }
         | Fork { file, .. }
-        | Join { file, .. }
-        | Clearance { file, .. }
-        | Release { file, .. }
         | MaterialAudit { file, .. }
         | Audit { file, .. }
         | Project { file, .. }
         | Inspect { file }
-        | Density { file, .. }
         | Pick { file, .. }
-        | Mark { file, .. }
-        | Profile { file, .. }
-        | Solve { file, .. }
         | Section { file, .. }
         | Measure { file, .. }
-        | Stroke { file, .. }
-        | Sphere { file, .. }
         | Apply { file, .. }
-        | Clear { file, .. }
         | Undo { file, .. }
         | Redo { file, .. }
         | Export { file, .. } => file.clone(),
     };
     extension(&file, "qw")?;
     let dir = parent(&file);
+    let writing = matches!(
+        &cli.command,
+        Undo { .. } | Redo { .. } | Apply { dry_run: false, .. }
+    );
+    let _guard = writing.then(|| project::lock(&file)).transpose()?;
+    let mut input_revision = None;
     let mut project = if matches!(cli.command, Compose { .. }) {
         ensure!(!file.try_exists()?, "project already exists");
         scene::Project {
@@ -692,11 +754,18 @@ fn main() -> Result<()> {
             history: vec![],
         }
     } else {
-        let bytes = fs::read(&file).with_context(|| file.display().to_string())?;
-        scene::Project::read(&bytes)?
+        let bytes = project::bytes(&file)?;
+        let p = scene::Project::read(&bytes)?;
+        input_revision = Some(project::revision(&bytes, &p, &file)?);
+        p
     };
+    if let Some(expected) = &cli.if_revision {
+        agent::require_revision(expected, input_revision.as_deref())?;
+    }
+    let initial_cursor = project.cursor;
     let mut plan = output::Plan::default();
     plan.inputs.push(file.clone());
+    plan.inputs.push(project::manifest(&file));
     plan.inputs
         .extend(project.source.as_ref().map(|p| dir.join(p)));
     if let Some(p) = &cli.preview {
@@ -725,9 +794,12 @@ fn main() -> Result<()> {
             plan.inputs.extend(baseline.clone());
         }
         Layers { view, .. } if cli.preview.is_some() => view.protect(&mut plan)?,
-        Apply { recipes, .. } | Compose { recipes, .. } => {
-            plan.inputs.extend(recipes.iter().cloned())
-        }
+        Apply { recipes, .. } | Compose { recipes, .. } => plan.inputs.extend(
+            recipes
+                .iter()
+                .filter(|p| !agent::literal(p) && p.as_path() != Path::new("-"))
+                .cloned(),
+        ),
         MaterialAudit { layout, .. } if cli.preview.is_some() => {
             plan.inputs.extend(glb::layout_inputs(layout)?)
         }
@@ -742,99 +814,45 @@ fn main() -> Result<()> {
             plan.inputs.push(suite.clone());
             plan.inputs.extend(baseline.clone());
         }
-        Project { points, .. } if points != Path::new("-") => plan.inputs.push(points.clone()),
+        Query { spec: points, .. } | Project { points, .. }
+            if !agent::literal(points) && points != Path::new("-") =>
+        {
+            plan.inputs.push(points.clone())
+        }
         Fork { output, .. } => plan.outputs.push(output.clone()),
         _ => (),
     }
     plan.check()?;
-    let dry_from = matches!(
-        &cli.command,
-        Join { dry_run: true, .. }
-            | Clearance { dry_run: true, .. }
-            | Solve { dry_run: true, .. }
-            | Apply { dry_run: true, .. }
-            | Profile { dry_run: true, .. }
-    )
-    .then_some(project.cursor);
+    let dry_from = matches!(&cli.command, Apply { dry_run: true, .. }).then_some(project.cursor);
     let write = match &cli.command {
         New { .. } => true,
-        Sphere {
-            name,
-            center,
-            radius,
-            segments,
-            ..
-        } => {
-            project.push(Edit::Sphere {
-                name: name.clone(),
-                center: *center,
-                radius: *radius,
-                segments: *segments,
-                color: None,
-            });
-            true
-        }
-        Density { segments, .. } => {
-            project.push(Edit::Density(*segments));
-            true
-        }
-        Mark {
-            name, at, object, ..
-        } => {
-            project.push(Edit::Mark {
-                name: name.clone(),
-                at: at.clone(),
-                object: object.clone(),
-            });
-            true
-        }
-        Profile { profile, .. } => {
-            project.push(Edit::Profile(profile.clone()));
-            true
-        }
-        Join { join, .. } => {
-            project.push(Edit::Join(join.clone()));
-            true
-        }
-        Clearance { rule, .. } => {
-            project.push(Edit::Clearance(rule.clone()));
-            true
-        }
-        Release { name, .. } => {
-            project.push(Edit::Release { name: name.clone() });
-            true
-        }
-        Solve { solve, .. } => {
-            project.push(Edit::Solve(solve.clone()));
-            true
-        }
-        Stroke { stroke, .. } => {
-            project.push(Edit::Stroke(stroke.clone()));
-            true
-        }
-        Clear { object, .. } => {
-            project.push(Edit::Clear {
-                object: object.clone(),
-            });
-            true
-        }
         Compose {
             recipes, grouped, ..
         }
         | Apply {
             recipes, grouped, ..
         } => {
+            ensure!(
+                recipes
+                    .iter()
+                    .filter(|p| p.as_path() == Path::new("-"))
+                    .count()
+                    <= 1,
+                "stdin may be read only once"
+            );
             for recipe in recipes {
-                let edits: Vec<Edit> = serde_json::from_slice(
-                    &fs::read(recipe).with_context(|| recipe.display().to_string())?,
-                )?;
+                let edits: Vec<Edit> = agent::read(recipe)?;
                 ensure!(!edits.is_empty(), "empty recipe");
                 if *grouped {
-                    let name = recipe
-                        .file_stem()
-                        .context("missing recipe name")?
-                        .to_string_lossy()
-                        .into_owned();
+                    let name = if agent::literal(recipe) {
+                        "inline".to_owned()
+                    } else {
+                        recipe
+                            .file_stem()
+                            .context("missing recipe name")?
+                            .to_string_lossy()
+                            .into_owned()
+                    };
                     project.push(Edit::Group { name, edits });
                 } else {
                     for e in edits {
@@ -862,7 +880,11 @@ fn main() -> Result<()> {
         }
         _ => false,
     };
-    let mut cache = (!cli.no_cache).then(|| cache::Cache::new(dir));
+    let new = matches!(cli.command, New { .. } | Compose { .. })
+        .then(|| project::New::prepare(&file))
+        .transpose()?;
+    let mut cache =
+        (!cli.no_cache).then(|| cache::Cache::new(new.as_ref().map_or(&file, |n| &n.stage)));
     if let Export {
         groom_detail: Some(detail),
         ..
@@ -883,7 +905,9 @@ fn main() -> Result<()> {
         }
         ensure!(found, "no active procedural groom to export");
     }
-    let (mut parts, stats) = project.build(dir, cache.as_mut(), dry_from)?;
+    let record = (write && project.cursor > initial_cursor && !matches!(cli.command, Redo { .. }))
+        .then_some(initial_cursor);
+    let (mut parts, stats) = project.build(dir, cache.as_mut(), record, dry_from.is_none())?;
     let gaps = clearance::evaluate(&project, &mut parts)?;
     let dependencies = dependencies::resolve(&project, &mut parts)?;
     if let Contacts {
@@ -892,8 +916,7 @@ fn main() -> Result<()> {
         ..
     } = &cli.command
     {
-        let rules: relations::Relations =
-            serde_json::from_slice(&fs::read(suite).with_context(|| suite.display().to_string())?)?;
+        let rules: relations::Relations = agent::read(suite)?;
         let result = rules.evaluate(&parts)?;
         println!("{result}");
         if *fail_on_violation && result["passed"] == false {
@@ -922,11 +945,7 @@ fn main() -> Result<()> {
         ..
     } = &cli.command
     {
-        let mut input: groom::Groom = if spec == Path::new("-") {
-            serde_json::from_reader(std::io::stdin().lock())?
-        } else {
-            serde_json::from_slice(&fs::read(spec).with_context(|| spec.display().to_string())?)?
-        };
+        let mut input: groom::Groom = agent::read(spec)?;
         if let Some(d) = detail {
             input.detail = *d;
         }
@@ -937,11 +956,7 @@ fn main() -> Result<()> {
         spec, positions, ..
     } = &cli.command
     {
-        let input: settle::pattern::Pattern = if spec == Path::new("-") {
-            serde_json::from_reader(std::io::stdin().lock())?
-        } else {
-            serde_json::from_slice(&fs::read(spec).with_context(|| spec.display().to_string())?)?
-        };
+        let input: settle::pattern::Pattern = agent::read(spec)?;
         println!("{}", input.preview(&parts, *positions)?);
         return Ok(());
     }
@@ -949,6 +964,12 @@ fn main() -> Result<()> {
         println!("{}", rings.run(&parts)?);
         return Ok(());
     }
+    let active_goals = goals::active(&project)?;
+    let evaluation = if active_goals.is_empty() {
+        None
+    } else {
+        Some(goals::evaluate(&parts, active_goals)?)
+    };
     let only = match &cli.command {
         Compare { only, .. }
         | MaterialAudit { only, .. }
@@ -975,6 +996,10 @@ fn main() -> Result<()> {
                 "render controls require --appearance"
             );
             report["diagnostics"] = options.run(&parts, &project)?;
+        }
+        Query { spec, .. } => {
+            let q: selection::Query = agent::read(spec)?;
+            report["query"] = q.run(&parts)?;
         }
         Compare { options, only, .. } => report["comparison"] = options.run(&parts, only)?,
         Features {
@@ -1023,11 +1048,7 @@ fn main() -> Result<()> {
         }
         Audit { .. } => report["audit"] = probe::audit(&parts),
         Project { points, along, .. } => {
-            let input: Vec<Vec3> = if points == Path::new("-") {
-                serde_json::from_reader(std::io::stdin().lock())?
-            } else {
-                serde_json::from_slice(&fs::read(points)?)?
-            };
+            let input: Vec<Vec3> = agent::read(points)?;
             report["samples"] = probe::project(&parts, &input, *along)?;
         }
         Measure {
@@ -1055,7 +1076,9 @@ fn main() -> Result<()> {
             ..
         } => {
             let m = scene::select(&mut parts, section.object.as_deref())?;
-            report["section_mm"] = json!(section.sample(m, *start, *end, *samples)?);
+            let heights = section.sample(m, *start, *end, *samples)?;
+            report["section"] = contours::report(section, m, &heights)?;
+            report["section_mm"] = json!(heights);
         }
         Inspect { .. } => {
             for (i, edit) in project.history.iter().enumerate() {
@@ -1133,12 +1156,11 @@ fn main() -> Result<()> {
             if let Some(path) = &project.source {
                 project.source = Some(based(&dir.join(path), parent(output))?);
             }
-            save(&project, output)?;
-            if let Some(cache) = &cache
-                && gaps.is_empty()
-            {
-                cache.fork(parent(output), &parts);
+            let fork = project::New::prepare(output)?;
+            if let Some(cache) = &cache {
+                let _ = cache.fork(&fork.stage);
             }
+            fork.finish(&project)?;
             report["fork"] = json!(output);
         }
         Export { output, layout, .. } => {
@@ -1159,11 +1181,38 @@ fn main() -> Result<()> {
         pbr::preview(&parts, &project, frame, &file, &path)?;
         report["preview"] = json!(path);
     }
+    if let Some(score) = evaluation {
+        report["requirements"] = score.report;
+        if !score.valid && write && dry_from.is_none() {
+            agent::reject(&report["requirements"])?;
+        }
+    }
+    if let Some(base) = &input_revision {
+        report["revision"] = json!(base);
+    }
+    if record.is_some() {
+        report["deformations"] = json!(stats);
+        report["unmet"] = agent::unmet(&report["deformations"]);
+    }
+    if write {
+        if let Some(base) = &input_revision {
+            let current = project::revision(&project::bytes(&file)?, &project, &file)?;
+            agent::require_revision(base, Some(&current))?;
+            report["input_revision"] = json!(base);
+        }
+        let candidate = project::revision(&serde_json::to_vec(&project)?, &project, &file)?;
+        report[if dry_from.is_some() {
+            "candidate_revision"
+        } else {
+            "revision"
+        }] = json!(candidate);
+    }
     if dry_from.is_some() {
         report["dry_run"] = json!(true);
-        report["deformations"] = json!(stats);
+    } else if let Some(new) = new {
+        new.finish(&project)?;
     } else if write {
-        save(&project, &file)?;
+        project::update(&project, &file)?;
     }
     if cli.cache_info {
         report["cache"] = match cache {

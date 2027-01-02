@@ -1,4 +1,4 @@
-import {model} from '../tools/recipe.mjs'
+import {ellipse,model,ring} from '../tools/recipe.mjs'
 import {fileURLToPath} from 'node:url'
 
 const {loft,tube,oval,save} = model('ship')
@@ -16,13 +16,10 @@ for(const a of [-Math.PI/6,Math.PI/2,7*Math.PI/6]) {
     [-29,24,0,10,3],[-38,30,0,5,2],[-48,34,0,2,1.5]],{
     warp:([x,y,z])=>[x*Math.cos(a)-z*Math.sin(a),y,x*Math.sin(a)+z*Math.cos(a)]})
 }
-const circle = (r,n) => Array.from({length:n},(_,i)=>{
-  const a=i*2*Math.PI/n
-  return [r*Math.cos(a),14+r*Math.sin(a)]
-})
+const circle = n => ring(n,ellipse(8,8,{center:[0,14]}).point)
 oval('port',teal,[0,14,18],[10,10,3.5])
 oval('glass','#247e93',[0,14,20],[7.3,7.3,3.4])
-tube('rim',brass,circle(8,32).map(([x,y])=>[x,y,20]),1.4,{closed:true})
-for(const [x,y] of circle(8,10)) oval('rivet',ivory,[x,y,21.3],[.45,.45,.35])
+tube('rim',brass,circle(32).map(([x,y])=>[x,y,20]),1.4,{closed:true})
+for(const [x,y] of circle(10)) oval('rivet',ivory,[x,y,21.3],[.45,.45,.35])
 tube('glint',ivory,[[-5,16,22.35],[-4,17.5,22.42],[-2,18.6,22.55]],.48)
 save(fileURLToPath(new URL('rocket.json',import.meta.url)))

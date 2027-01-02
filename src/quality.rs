@@ -1,15 +1,17 @@
 use crate::{mesh::Mesh, probe, regression::Rule, scene::Objects};
 use anyhow::{Context, Result, ensure};
 use glam::DVec3;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Opening {
     pub name: String,
     object: String,
+    #[schemars(with = "[f64;3]")]
     center_mm: DVec3,
+    #[schemars(with = "[f64;3]")]
     axis: DVec3,
     radius_mm: f64,
 }

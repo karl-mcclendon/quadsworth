@@ -29,6 +29,12 @@ pub struct Options {
     layout: Option<PathBuf>,
     #[arg(long)]
     compare: Option<PathBuf>,
+    #[arg(
+        long,
+        conflicts_with = "compare",
+        help = "Open an editable variant in this project"
+    )]
+    variant: Option<String>,
     #[arg(long, value_delimiter = ',')]
     only: Vec<String>,
     #[arg(long, help = "Bind or select a viewer by its loopback port")]
@@ -50,6 +56,7 @@ struct Job {
 }
 struct Live {
     scene: RwLock<model::Snapshot>,
+    variant: Mutex<String>,
     state: Mutex<Value>,
     browsers: AtomicUsize,
     store: Mutex<Bookmarks>,
@@ -196,8 +203,12 @@ impl Options {
         ensure!(self.argument.is_none(), "use --compare for another model");
         for p in std::iter::once(&self.target).chain(self.compare.iter()) {
             ensure!(
-                p.is_file() && matches!(p.extension().and_then(|s| s.to_str()), Some("qw" | "glb")),
-                "expected .qw or .glb file: {}",
+                match p.extension().and_then(|s| s.to_str()) {
+                    Some("qw") => crate::project::manifest(p).is_file(),
+                    Some("glb") => p.is_file(),
+                    _ => false,
+                },
+                "expected .qw project directory or .glb file: {}",
                 p.display()
             );
         }
@@ -209,6 +220,8 @@ impl Options {
         }
         let path = if no_cache {
             None
+        } else if self.target.extension().is_some_and(|s| s == "qw") {
+            Some(self.target.join("bookmarks.json"))
         } else {
             let target = self.target.canonicalize()?;
             let id = blake3::hash(target.as_os_str().as_encoded_bytes());
@@ -219,6 +232,12 @@ impl Options {
                 .with_context(|| format!("invalid viewer bookmarks {}", p.display()))?,
             _ => Bookmarks::default(),
         };
+        if let Some(name) = &self.variant {
+            ensure!(
+                model::variants(self)?.contains(name),
+                "unknown project variant {name}"
+            );
+        }
         let server = tiny_http::Server::http(("127.0.0.1", self.port.unwrap_or(0)))
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let addr = server.server_addr().to_ip().unwrap();
@@ -240,6 +259,7 @@ impl Options {
         let (submit, commands) = mpsc::channel();
         let live = Arc::new(Live {
             scene: Default::default(),
+            variant: Mutex::new(self.variant.clone().unwrap_or_default()),
             state: Default::default(),
             browsers: AtomicUsize::new(0),
             path,

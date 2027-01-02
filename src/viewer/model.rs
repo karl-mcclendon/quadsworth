@@ -43,7 +43,8 @@ impl Snapshot {
             return Ok(json!({"name":name,"chunks":[{"id":id}],"history":[],"only":opt.only}));
         }
         let (model, _) = session.model(path, &[], no_cache)?;
-        let pack = {
+        let dir = path.join("bake");
+        let (pack, maps) = {
             let visible;
             let parts = if opt.only.is_empty() {
                 &model.parts
@@ -55,11 +56,28 @@ impl Snapshot {
                 &visible
             };
             let layout = opt.layout.as_deref();
-            glb::prepare(parts, &model.project, layout, None)?
+            if layout.is_none() && dir.is_dir() {
+                crate::bake::preview::prepare(&dir, parts)?
+            } else {
+                (
+                    glb::prepare(parts, &model.project, layout, None)?,
+                    Vec::new(),
+                )
+            }
         };
+        let rig = path
+            .join("rig.json")
+            .try_exists()?
+            .then(|| crate::rig::Rig::load(&model))
+            .transpose()?;
+        let mut indices = BTreeMap::new();
         let mut chunks = Vec::new();
+        let mut groups = BTreeMap::new();
         for (key, objects) in &pack.objects {
-            let id = self.insert(glb::chunk(&pack, key)?);
+            if let Some(r) = &rig {
+                let blob = self.insert(r.attributes(&model, &pack, key)?);
+                indices.insert(key, blob);
+            }
             let mut ranges = vec![];
             for (index, (object, _)) in objects.iter().enumerate() {
                 let mesh = &model.parts[object];
@@ -69,13 +87,31 @@ impl Snapshot {
                     "bounds":mesh.bounds(),"topology":regions::topology(mesh)?}),
                 );
             }
-            chunks.push(json!({"id":id,"material":key,"ranges":ranges}));
+            if maps.is_empty() {
+                let id = self.insert(glb::chunk(&pack, key)?);
+                chunks.push(json!({"id":id,"material":key,"ranges":ranges}));
+            } else {
+                groups.insert(key, ranges);
+            }
+        }
+        if !maps.is_empty() {
+            let id = self.insert(glb::preview(&pack, &maps)?);
+            chunks.push(json!({"id":id,"groups":groups}));
         }
         let history=model.project.history.iter().map(|edit|match edit{
             Edit::Group{name,edits}=>json!({"name":name,"steps":edits.len()}),
             _=>json!({"name":serde_json::to_value(edit).ok().and_then(|v|v.as_object()?.keys().next().cloned()).unwrap_or_else(||"edit".into()),"steps":1})
         }).collect::<Vec<_>>();
-        Ok(json!({"name":name,"chunks":chunks,"history":history,"cursor":model.project.cursor}))
+        let skeleton = if let Some(r) = rig {
+            let mut meta = r.view(&model, |bytes| self.insert(bytes))?;
+            meta["indices"] = json!(indices);
+            Some(meta)
+        } else {
+            None
+        };
+        Ok(
+            json!({"name":name,"chunks":chunks,"history":history,"cursor":model.project.cursor,"rig":skeleton}),
+        )
     }
 }
 
@@ -93,14 +129,61 @@ fn stamp(paths: &[PathBuf]) -> Stamp {
         })
         .collect()
 }
+pub(super) fn variants(opt: &Options) -> Result<Vec<String>> {
+    let dir = opt.target.join("variants");
+    let mut names = vec![];
+    if opt.compare.is_none() && opt.target.is_dir() && dir.is_dir() && !dir.is_symlink() {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir()
+                && path.extension().is_some_and(|e| e == "qw")
+                && crate::project::manifest(&path).is_file()
+                && let Some(name) = path.file_stem().and_then(|s| s.to_str())
+            {
+                names.push(name.to_owned());
+            }
+        }
+        names.sort_by(|a, b| {
+            let budget = |name: &str| name.parse::<u64>().ok();
+            budget(b).cmp(&budget(a)).then_with(|| a.cmp(b))
+        });
+    }
+    Ok(names)
+}
 fn build(
+    active: &str,
     opt: &Options,
     no_cache: bool,
     paths: &mut Vec<PathBuf>,
     session: &mut Session,
 ) -> Result<(Snapshot, Stamp)> {
+    let names = variants(opt)?;
+    let root = &opt.target;
+    let mut selected = opt.clone();
+    if !active.is_empty() {
+        ensure!(
+            names.iter().any(|s| s == active),
+            "missing variant {active}"
+        );
+        selected.target = root.join("variants").join(format!("{active}.qw"));
+        selected.layout = None;
+    }
+    let opt = &selected;
     let files = std::iter::once(&opt.target).chain(opt.compare.iter());
-    let mut inputs = files.clone().cloned().collect::<Vec<_>>();
+    let mut inputs = files
+        .clone()
+        .map(|p| {
+            if p.extension().is_some_and(|s| s == "qw") {
+                crate::project::manifest(p)
+            } else {
+                p.clone()
+            }
+        })
+        .collect::<Vec<_>>();
+    if root.is_dir() {
+        inputs.push(root.join("variants"));
+    }
     inputs.extend(opt.layout.clone());
     paths.clone_from(&inputs);
     let first = stamp(paths);
@@ -108,7 +191,13 @@ fn build(
         .clone()
         .filter(|p| p.extension().is_some_and(|s| s == "qw"))
     {
-        let p = crate::scene::Project::read(&fs::read(path)?)?;
+        paths.push(path.join("rig.json"));
+        if opt.layout.is_none() {
+            let dir = path.join("bake");
+            paths.extend(crate::bake::preview::inputs(&dir));
+            paths.push(dir);
+        }
+        let p = crate::project::load(path)?;
         if let Some(src) = p.source {
             paths.push(crate::parent(path).join(src))
         }
@@ -125,10 +214,14 @@ fn build(
         first == stamp(&inputs) && before == stamp(paths),
         "inputs changed while preparing model"
     );
-    let rev = blake3::hash(&serde_json::to_vec(&models)?)
+    let mut models = models;
+    if !active.is_empty() {
+        models[0]["name"] = json!(root.file_name().unwrap().to_string_lossy());
+    }
+    let rev = blake3::hash(&serde_json::to_vec(&(&models, &names, active))?)
         .to_hex()
         .to_string();
-    snapshot.manifest = json!({"models":models,"revision":rev});
+    snapshot.manifest = json!({"models":models,"revision":rev,"variants":names,"variant":active});
     Ok((snapshot, before))
 }
 pub(super) fn watch(opt: Options, no_cache: bool, live: Arc<Live>) {
@@ -136,7 +229,8 @@ pub(super) fn watch(opt: Options, no_cache: bool, live: Arc<Live>) {
     let mut session = Session::default();
     loop {
         live.scene.write().unwrap().building = true;
-        let result = build(&opt, no_cache, &mut paths, &mut session);
+        let active = live.variant.lock().unwrap().clone();
+        let result = build(&active, &opt, no_cache, &mut paths, &mut session);
         let failed = result.is_err();
         let built = result
             .as_ref()
@@ -154,7 +248,8 @@ pub(super) fn watch(opt: Options, no_cache: bool, live: Arc<Live>) {
         }
         for i in 1.. {
             thread::sleep(Duration::from_millis(700));
-            if stamp(&paths) != built || failed && i >= 6 {
+            if *live.variant.lock().unwrap() != active || stamp(&paths) != built || failed && i >= 6
+            {
                 break;
             }
         }

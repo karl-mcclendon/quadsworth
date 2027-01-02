@@ -1,73 +1,57 @@
-use crate::mesh::{Hit, Mesh, parse_vec};
+use crate::mesh::{Hit, Mesh};
 use anyhow::{Result, ensure};
-use clap::{Args, ValueEnum};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, ValueEnum, Debug, Clone, Copy, PartialEq)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Brush {
-    Inflate,
     Smooth,
-    Crease,
     Mask,
     Unmask,
     Tint,
 }
 
-#[derive(Serialize, Deserialize, Args, Debug, Clone)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
-#[group(id = "StrokeArgs")]
 pub struct Stroke {
-    #[arg(value_enum)]
     pub brush: Brush,
-    #[arg(long)]
     pub object: Option<String>,
-    #[arg(long, value_name = "LANDMARK|VIEW:X,Y")]
     pub at: String,
-    #[arg(long)]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub via: Vec<String>,
-    #[arg(long)]
     pub to: Option<String>,
-    #[arg(long, value_name = "MM")]
     pub radius: f32,
-    #[arg(long, allow_hyphen_values = true)]
     pub amount: f32,
-    #[arg(long)]
     #[serde(default)]
     pub mirror: bool,
-    #[arg(long,value_parser=parse_vec,value_name="X,Y,Z",help="Scale brush reach independently on each axis")]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<[f32; 3]>")]
     pub scale: Option<Vec3>,
-    #[arg(long, value_name = "N", help = "Number of passes for smooth")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub iterations: Option<u16>,
-    #[arg(long,value_parser=parse_vec,value_name="R,G,B",help="Linear RGB target for tint")]
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<[f32; 3]>")]
     pub color: Option<Vec3>,
 }
 
 fn flip(v: Vec3) -> Vec3 {
     Vec3::new(-v.x, v.y, v.z)
 }
-fn sample(p: Vec3, a: Hit, b: Hit, scale: Vec3) -> (Vec3, Vec3) {
+fn sample(p: Vec3, a: Hit, b: Hit, scale: Vec3) -> Vec3 {
     let v = b.point - a.point;
     let scaled = v / scale;
     let t =
         (((p - a.point) / scale).dot(scaled) / scaled.length_squared().max(1e-10)).clamp(0., 1.);
-    (
-        a.point + v * t,
-        a.normal.lerp(b.normal, t).normalize_or_zero(),
-    )
+    a.point + v * t
 }
 
-fn closest(p: Vec3, path: &[Hit], scale: Vec3) -> (Vec3, Vec3) {
-    let mut result = (path[0].point, path[0].normal);
-    let mut best = ((p - result.0) / scale).length_squared();
+fn closest(p: Vec3, path: &[Hit], scale: Vec3) -> Vec3 {
+    let mut result = path[0].point;
+    let mut best = ((p - result) / scale).length_squared();
     for pair in path.windows(2) {
         let candidate = sample(p, pair[0], pair[1], scale);
-        let d = ((p - candidate.0) / scale).length_squared();
+        let d = ((p - candidate) / scale).length_squared();
         if d < best {
             result = candidate;
             best = d;
@@ -136,7 +120,7 @@ impl Mesh {
         }
         let a = s.amount;
         ensure!(a.is_finite(), "amount must be finite");
-        if matches!(brush, Smooth | Mask | Unmask | Tint) {
+        {
             ensure!((0.0..=1.).contains(&a), "amount must be in [0,1]");
         }
         let normals = self.normals();
@@ -155,17 +139,15 @@ impl Mesh {
             if outside(p) && (!s.mirror || outside(flip(p))) {
                 continue;
             }
-            let (mut center, mut axis) = closest(p, &path, scale);
-            let mut reflected = false;
+            let mut center = closest(p, &path, scale);
+
             if s.mirror {
-                let (other, normal) = closest(flip(p), &path, scale);
+                let other = closest(flip(p), &path, scale);
                 if ((flip(p) - other) / scale).length_squared()
                     < ((p - center) / scale).length_squared()
                 {
                     p = flip(p);
                     center = other;
-                    axis = normal;
-                    reflected = true;
                 }
             }
             let d = p - center;
@@ -201,36 +183,16 @@ impl Mesh {
                 touched += 1;
                 continue;
             }
-            let height = d.dot(axis);
-            let tangent = d - axis * height;
-            let n = if reflected {
-                flip(normals[i])
-            } else {
-                normals[i]
-            };
-            let mut shift = match brush {
-                Inflate => n * a,
-                Crease => -n * a - tangent * (a.abs() / s.radius * 1.6).min(0.72),
-                Smooth | Tint | Mask | Unmask => unreachable!(),
-            };
-            if reflected {
-                shift = flip(shift);
-            }
-            if s.mirror && point.x.abs() < 1e-4 {
-                shift.x = 0.;
-            }
-            *point += shift * weight;
-            touched += 1;
         }
         ensure!(
             touched > 0,
             "no vertices affected, check mask, resolution and radius"
         );
         if brush == Smooth {
+            let mut points = self.p.clone();
             self.smooth(&active, iterations);
-        }
-        if !matches!(brush, Mask | Unmask | Tint) {
-            self.sphere = None;
+            std::mem::swap(&mut points, &mut self.p);
+            self.deform(points)?;
         }
         self.check()
     }

@@ -39,7 +39,7 @@ fn refreshes_assemblies_and_enforces_contacts_after_cache_restore() {
     assert_eq!(a["dependencies"][1]["outputs"].as_array().unwrap().len(), 3);
     write(
         "move.json",
-        json!([{"translate":{"object":"core","delta":[0,0,2.5]}}]),
+        json!([{"transform":{"objects":["core"],"scale":[1,1,1],"translate":[0,0,2.5]}}]),
     );
     run("apply shape.qw move.json", 0);
     let b = run(inspect, 0);
@@ -48,14 +48,17 @@ fn refreshes_assemblies_and_enforces_contacts_after_cache_restore() {
         assert!((z(&b) - z(&a) - 2.5).abs() < 0.001, "{name}");
     }
     assert_eq!(run("--no-cache inspect shape.qw", 0), b);
-    let original = fs::read(dir.join("shape.qw")).unwrap();
+    let original = fs::read(dir.join("shape.qw/project.json")).unwrap();
     assert!(
         run("apply shape.qw move.json", 1)
             .as_str()
             .unwrap()
             .contains("contact constraint")
     );
-    assert_eq!(fs::read(dir.join("shape.qw")).unwrap(), original);
+    assert_eq!(
+        fs::read(dir.join("shape.qw/project.json")).unwrap(),
+        original
+    );
     run("undo shape.qw", 0);
     assert_eq!(run(inspect, 0)["objects"], a["objects"]);
     run("redo shape.qw", 0);

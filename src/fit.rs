@@ -11,11 +11,12 @@ fn transition_width() -> f32 {
     1.
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fit {
     object: String,
     target: String,
+    #[schemars(with = "Vec<[f32; 2]>")]
     outline: Vec<Vec2>,
     profile: Vec<(f32, f32)>,
     lower_profile: Option<Vec<(f32, f32)>>,
@@ -31,11 +32,13 @@ pub struct Fit {
     mirror: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Border {
     width: f32,
+    #[schemars(with = "[f32; 3]")]
     upper: Vec3,
+    #[schemars(with = "[f32; 3]")]
     lower: Vec3,
 }
 
@@ -416,6 +419,7 @@ impl Fit {
             }
         }
         compact(m);
+        crate::crossings::Guard::check_result(m)?;
         m.sphere = None;
         m.check()
     }

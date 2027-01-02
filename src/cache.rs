@@ -1,6 +1,6 @@
 use crate::{
     mesh::{Frame, Mesh},
-    scene::{Objects, Project},
+    scene::{Edit, Objects, Project},
 };
 use anyhow::{Context, Result, ensure};
 use blake3::{Hash, Hasher};
@@ -13,33 +13,32 @@ use std::{
     fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 
-const BUDGET: u64 = 512 * 1024 * 1024;
-const MAX_ENTRIES: usize = 256;
+const BUDGET: u64 = 128 * 1024 * 1024;
 
 pub struct Cache {
     root: PathBuf,
-    key: Option<Hash>,
+    keep: Vec<Hash>,
     restored: Option<usize>,
     stored: bool,
+    usage: Option<Usage>,
 }
 
 impl Cache {
     pub fn new(dir: &Path) -> Self {
         Self {
-            root: dir.join(".quadsworth"),
-            key: None,
+            root: dir.join("cache"),
+            keep: Vec::new(),
             restored: None,
             stored: false,
+            usage: None,
         }
     }
 
     pub fn restore(
         &mut self,
         project: &Project,
-        density: Option<u32>,
         source: Option<&[u8]>,
         max_cursor: usize,
     ) -> Option<Objects> {
@@ -48,20 +47,39 @@ impl Cache {
             env!("QUADSWORTH_BUILD"),
             project.version,
             &project.primitive,
-            density,
             source.map(|s| *blake3::hash(s).as_bytes()),
         );
         serde_json::to_writer(&mut hasher, &base).ok()?;
         let mut keys = vec![hasher.finalize()];
-        for edit in &project.history[..project.cursor] {
+        let cursor = project.cursor;
+        let mut first = 0;
+        for (i, edit) in project.history.iter().take(cursor + 1).enumerate() {
+            if i < cursor
+                && edit
+                    .steps()
+                    .iter()
+                    .any(|e| matches!(e, Edit::Density(_) | Edit::Revise(_)))
+            {
+                first = i + 1;
+            }
             serde_json::to_writer(&mut hasher, edit).ok()?;
             keys.push(hasher.finalize());
         }
-        self.key = keys.last().copied();
+        self.keep = [
+            Some(cursor),
+            cursor.checked_sub(1),
+            Some(cursor + 1),
+            cursor.checked_sub(2),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|i| keys.get(i).copied())
+        .collect();
         if !self.root.symlink_metadata().ok()?.is_dir() {
             return None;
         }
-        for (index, key) in keys[..=max_cursor].iter().enumerate().rev() {
+        for index in (first..=max_cursor).rev() {
+            let key = &keys[index];
             let path = self.root.join(filename(key));
             if let Ok(parts) = read(&path, key) {
                 self.restored = Some(index);
@@ -77,19 +95,42 @@ impl Cache {
 
     pub fn checkpoint(&mut self, parts: &Objects, edits: usize) {
         if self.restored != Some(edits) {
-            self.stored = self.store(&self.root, parts).is_ok();
+            self.stored = self.store(parts).is_ok();
         }
+        self.usage = prune(&self.root, &self.keep).ok();
     }
 
-    pub fn fork(&self, dir: &Path, parts: &Objects) {
-        let dest = dir.join(".quadsworth");
-        if dest != self.root {
-            let _ = self.store(&dest, parts);
+    pub fn fork(&self, project: &Path) -> Result<()> {
+        let name = filename(self.keep.first().context("missing cache key")?);
+        let src = self.root.join(&name);
+        ensure!(self.root.symlink_metadata()?.is_dir() && src.symlink_metadata()?.is_file());
+        let dest = Self::new(project);
+        dest.prepare()?;
+        let path = dest.root.join(name);
+        if let Err(e) = fs::copy(src, &path) {
+            let _ = fs::remove_file(path);
+            return Err(e.into());
         }
+        Ok(())
     }
 
-    fn store(&self, root: &Path, parts: &Objects) -> Result<()> {
-        let key = self.key.as_ref().context("missing cache key")?;
+    fn prepare(&self) -> Result<()> {
+        let root = &self.root;
+        if let Err(e) = fs::create_dir(root)
+            && e.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(e.into());
+        }
+        ensure!(root.symlink_metadata()?.is_dir());
+        if let Ok(mut ignore) = File::create_new(root.join(".gitignore")) {
+            ignore.write_all(b"*\n")?;
+        }
+        Ok(())
+    }
+
+    fn store(&self, parts: &Objects) -> Result<()> {
+        let root = &self.root;
+        let key = self.keep.first().context("missing cache key")?;
         let payload: usize = parts
             .values()
             .map(|m| {
@@ -100,15 +141,7 @@ impl Cache {
             })
             .sum();
         ensure!((payload as u64) < BUDGET);
-        if let Err(e) = fs::create_dir(root)
-            && e.kind() != std::io::ErrorKind::AlreadyExists
-        {
-            return Err(e.into());
-        }
-        ensure!(root.symlink_metadata()?.is_dir());
-        if let Ok(mut ignore) = File::create_new(root.join(".gitignore")) {
-            ignore.write_all(b"*\n")?;
-        }
+        self.prepare()?;
         let path = root.join(filename(key));
         let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
         let mut file = File::create_new(&tmp)?;
@@ -118,8 +151,6 @@ impl Cache {
         });
         if result.is_err() {
             let _ = fs::remove_file(tmp);
-        } else {
-            let _ = prune(root, &path);
         }
         result
     }
@@ -130,7 +161,7 @@ impl Cache {
             Some(_) => "partial",
             None => "miss",
         };
-        json!({"status":status, "restored":self.restored, "replayed":edits - self.start(), "stored":self.stored})
+        json!({"status":status, "restored":self.restored, "replayed":edits - self.start(), "stored":self.stored,"budget_bytes":BUDGET,"usage":self.usage})
     }
 }
 
@@ -138,39 +169,48 @@ fn filename(key: &Hash) -> String {
     format!("{}.qwc", key.to_hex())
 }
 
-fn prune(root: &Path, current: &Path) -> Result<()> {
-    let mut entries = Vec::new();
-    for entry in fs::read_dir(root)?.flatten() {
+#[derive(Serialize)]
+struct Usage {
+    bytes: u64,
+    checkpoints: usize,
+    pruned: usize,
+}
+
+fn prune(root: &Path, keep: &[Hash]) -> Result<Usage> {
+    ensure!(root.symlink_metadata()?.is_dir());
+    let mut remaining = BUDGET;
+    let mut retained = Vec::new();
+    for key in keep {
+        let path = root.join(filename(key));
+        if let Ok(meta) = path.symlink_metadata()
+            && meta.is_file()
+            && meta.len() <= remaining
+        {
+            remaining -= meta.len();
+            retained.push(path);
+        }
+    }
+    let mut pruned = 0;
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
         let path = entry.path();
-        if path.extension().is_none_or(|s| s != "qwc")
-            || !path
+        if path.extension().is_some_and(|s| s == "qwc")
+            && path
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .is_some_and(|s| Hash::from_hex(s).is_ok())
+            && entry.file_type().is_ok_and(|ty| ty.is_file())
+            && !retained.contains(&path)
         {
-            continue;
-        }
-        if let Ok(meta) = entry.metadata()
-            && meta.is_file()
-        {
-            entries.push((
-                path != current,
-                std::cmp::Reverse(meta.modified()?),
-                path,
-                meta.len(),
-            ));
+            fs::remove_file(path)?;
+            pruned += 1;
         }
     }
-    entries.sort_unstable();
-    let mut size = 0;
-    for (index, (_, _, path, len)) in entries.into_iter().enumerate() {
-        if index >= MAX_ENTRIES || len > BUDGET - size {
-            let _ = fs::remove_file(path);
-        } else {
-            size += len;
-        }
-    }
-    Ok(())
+    Ok(Usage {
+        bytes: BUDGET - remaining,
+        checkpoints: retained.len(),
+        pruned,
+    })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -259,6 +299,7 @@ fn read(path: &Path, key: &Hash) -> Result<Objects> {
             frame: Some(h.frame),
             sphere: h.sphere,
             shading: None,
+            finish: None,
         };
         mesh.check()?;
         ensure!(h.frame.center.is_finite() && h.frame.span.is_finite() && h.frame.span > 0.);
@@ -276,6 +317,5 @@ fn read(path: &Path, key: &Hash) -> Result<Objects> {
         );
         ensure!(parts.insert(h.name, mesh).is_none());
     }
-    let _ = file.set_modified(SystemTime::now());
     Ok(parts)
 }

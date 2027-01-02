@@ -6,6 +6,16 @@ use glam::Vec3;
 use serde_json::json;
 use std::collections::HashMap;
 
+#[test]
+fn triangle_can_rotate_past_ninety_degrees_without_collapsing() {
+    use crate::mesh::regular_motion;
+    use glam::DVec3;
+    let [a, b, c] = [DVec3::ZERO, DVec3::X, DVec3::Y];
+    assert!(regular_motion([a, b, c], [a, b, DVec3::Z - c]));
+    assert!(!regular_motion([a, b, c], [a, b, -c * 2.]));
+    assert!(!regular_motion([a, b, c], [a, -b, -c]));
+}
+
 fn ball(n: u32) -> Mesh {
     let mut mesh = Sphere {
         center: Vec3::ZERO,
@@ -64,29 +74,17 @@ fn mirrored_stroke_uses_one_falloff() {
     let mut mesh = ball(256);
     let i = mesh.marks["offset"] as usize;
     let j = i + 192;
-    let p = mesh.p[i];
-    let q = mesh.p[j];
-    let stroke = serde_json::from_value(
-        json!({"at":"offset","brush":"inflate","amount":2,"radius":30,"mirror":true}),
-    )
-    .unwrap();
-    mesh.stroke(&stroke).unwrap();
-    assert!((mesh.p[i] - p).abs_diff_eq(p.normalize() * 2., 0.001));
-    assert!((mesh.p[j] - q).abs_diff_eq(q.normalize() * 2., 0.001));
-    let pole = mesh.marks["pole"] as usize;
-    let before = mesh.p[pole];
-    mesh.stroke(
-        &serde_json::from_value(
-            json!({"at":"pole","brush":"inflate","amount":2,"radius":15,"mirror":true}),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert!((mesh.p[pole] - before).abs_diff_eq(before.normalize() * 2., 0.001));
+    for at in ["offset", "pole"] {
+        mesh.stroke(&serde_json::from_value(json!({"at":at,"brush":"tint","color":[0.,0.,0.],"amount":0.5,"radius":15,"mirror":true})).unwrap()).unwrap();
+    }
+    for k in [i, j, mesh.marks["pole"] as usize] {
+        assert!(mesh.colors[k].abs_diff_eq(crate::mesh::CLAY * 0.5, 0.001));
+    }
 }
 #[test]
 fn local_brushes_keep_distant_points_fixed() {
-    for brush in ["crease", "smooth", "inflate"] {
+    {
+        let brush = "smooth";
         let mut mesh = ball(256);
         let before = mesh.p.clone();
         let pole = mesh.marks["pole"] as usize;

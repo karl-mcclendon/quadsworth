@@ -1,3 +1,4 @@
+pub mod cleanup;
 mod grid;
 mod metrics;
 pub mod poses;
@@ -5,6 +6,7 @@ mod refine;
 mod repair;
 mod views;
 pub use refine::Refine;
+pub(crate) use refine::projection_offsets;
 mod reduce;
 mod remesh;
 
@@ -18,12 +20,15 @@ use anyhow::{Context, Result, ensure};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs, io::Write, path::PathBuf};
+use std::{collections::BTreeMap, fs, path::PathBuf};
 
 #[derive(clap::Args)]
 pub struct Options {
     source: PathBuf,
-    #[arg(required_unless_present = "dry_run", conflicts_with = "dry_run")]
+    #[arg(
+        conflicts_with = "dry_run",
+        help = "Destination for a standalone copy. Defaults to a project variant named by budget"
+    )]
     output: Option<PathBuf>,
     #[arg(long, help = "Total triangle budget across all objects")]
     target: usize,
@@ -91,20 +96,42 @@ struct Rule {
     gap_mm: Option<f64>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Indexed {
     pub name: String,
+    #[schemars(with = "Vec<[f32; 3]>")]
     positions: Vec<Vec3>,
+    #[schemars(with = "Vec<[f32; 3]>")]
     shading_normals: Vec<Vec3>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    finish: Option<crate::normals::Finish>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cleanup_plan: Option<Box<cleanup::Plan>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     surface: Option<refine::Binding>,
     triangles: Vec<[u32; 3]>,
+    #[schemars(with = "Vec<[f32; 3]>")]
     colors: Vec<Vec3>,
     mask: Vec<f32>,
     marks: BTreeMap<String, u32>,
 }
 impl Indexed {
+    pub(crate) fn snapshot(name: &str, m: &Mesh) -> Self {
+        Self {
+            name: name.to_owned(),
+            positions: m.p.clone(),
+            triangles: m.f.clone(),
+            colors: m.colors.clone(),
+            marks: m.marks.clone(),
+            mask: m.mask.clone(),
+            shading_normals: m.shading_normals(),
+            finish: m.finish.clone(),
+            cleanup_plan: None,
+            surface: None,
+        }
+    }
+
     pub fn attach_shading(&self, m: &mut Mesh) -> Result<()> {
         ensure!(
             self.shading_normals.len() == self.positions.len()
@@ -128,6 +155,10 @@ impl Indexed {
                     }
                 }
             }
+            if let Some(rule) = &self.finish {
+                rule.validate()?;
+            }
+            m.finish.clone_from(&self.finish);
             m.shading = Some((m.geometry_hash(), normals));
         }
         Ok(())
@@ -191,7 +222,7 @@ fn audit(parts: &Objects) -> Result<Value> {
     Ok(a)
 }
 
-fn parallel<T: Send>(n: usize, f: impl Fn(usize) -> Result<T> + Sync) -> Result<Vec<T>> {
+pub(crate) fn parallel<T: Send>(n: usize, f: impl Fn(usize) -> Result<T> + Sync) -> Result<Vec<T>> {
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(6)
@@ -372,20 +403,21 @@ fn rebuild(
     Ok(result.into_iter().unzip())
 }
 
-fn save(project: &Project, path: &std::path::Path) -> Result<()> {
-    let bytes = serde_json::to_vec(project)?;
-    let mut file = fs::File::create_new(path).with_context(|| path.display().to_string())?;
-    file.write_all(&bytes)?;
-    Ok(())
-}
-
 impl Options {
     pub fn run(&self, no_cache: bool) -> Result<()> {
         ensure!(
             self.target > 0 && self.max_error_mm.is_none_or(|v| v.is_finite() && v >= 0.),
             "invalid target or tolerance"
         );
-        if let Some(path) = &self.output {
+        let nested = self.output.is_none() && !self.dry_run;
+        let output = self.output.clone().or_else(|| {
+            nested.then(|| {
+                self.source
+                    .join("variants")
+                    .join(format!("{}.qw", self.target))
+            })
+        });
+        if let Some(path) = &output {
             crate::extension(path, "qw")?;
             ensure!(
                 !path.try_exists()?,
@@ -561,7 +593,7 @@ impl Options {
             );
         }
         let mut correspondence = refine::Stats::default();
-        if let Some(path) = &self.output
+        if let Some(path) = &output
             && accepted
         {
             let items: Vec<_> = target.iter().collect();
@@ -596,9 +628,14 @@ impl Options {
                     edits,
                 }],
             };
-            save(&project, path)?;
+            if nested {
+                let dir = self.source.join("variants");
+                ensure!(!dir.is_symlink(), "expected a local variants directory");
+                fs::create_dir_all(dir)?;
+            }
+            crate::project::create(&project, path)?;
         }
-        let summary = json!({"source":self.source,"source_revision":revision,"output":self.output.as_ref().filter(|_|accepted),
+        let summary = json!({"source":self.source,"source_revision":revision,"output":output.as_ref().filter(|_|accepted),
             "source_triangles":source_count,"target":self.target,"triangles":achieved,"budget_met":achieved<=self.target,
             "grid_objects":grids.iter().filter(|g|**g).count(),"grid_triangles_removed":grid_removed,
             "minimum_reached_by_solver":minimum,"blocked_collapses":series.iter().map(|s|s.blocked).sum::<usize>(),

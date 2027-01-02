@@ -1,45 +1,29 @@
 use crate::{
-    mesh::parse_vec,
     probe, scene,
     scene::{Edit, Objects, Project},
 };
 use anyhow::{Context, Result, ensure};
-use clap::Args;
 use glam::{IVec2, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-#[derive(Clone, Args, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[group(id = "ClearanceArgs")]
 pub struct Clearance {
     pub name: String,
-    #[arg(long, value_delimiter = ',', required = true)]
     objects: Vec<String>,
-    #[arg(long, value_delimiter = ',', required = true)]
     against: Vec<String>,
-    #[arg(long,value_parser=parse_vec,allow_hyphen_values=true,help="Outward projection direction")]
+    #[schemars(with = "[f32; 3]")]
     along: Vec3,
-    #[arg(long, help = "Minimum signed gap in mm")]
     gap: f32,
-    #[arg(
-        long,
-        default_value_t = 0.,
-        help = "Local displacement grid spacing in mm, zero moves as a rigid set"
-    )]
     #[serde(default)]
     radius: f32,
-    #[arg(
-        long,
-        help = "Keep the closest sample at the exact gap, rigid sets only"
-    )]
     #[serde(default)]
     fit: bool,
-    #[arg(long, help = "Reject corrections larger than this many mm")]
     limit: Option<f32>,
-    #[arg(long,value_parser=parse_vec,allow_hyphen_values=true)]
+    #[schemars(with = "Option<[f32; 3]>")]
     low: Option<Vec3>,
-    #[arg(long,value_parser=parse_vec,allow_hyphen_values=true)]
+    #[schemars(with = "Option<[f32; 3]>")]
     high: Option<Vec3>,
 }
 

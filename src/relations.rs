@@ -12,13 +12,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const EPS: f64 = 1e-5;
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Relations {
     checks: Vec<Check>,
 }
 
-#[derive(Serialize, Deserialize, Copy, Clone, PartialEq)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize, Copy, Clone, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Mode {
     Separate,
@@ -27,7 +27,7 @@ enum Mode {
     Overlap,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Check {
     name: String,

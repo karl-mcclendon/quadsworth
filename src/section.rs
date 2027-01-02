@@ -7,7 +7,7 @@ use clap::Args;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Args, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Args, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[group(id = "SectionArgs")]
 pub struct Section {
@@ -15,39 +15,25 @@ pub struct Section {
     pub object: Option<String>,
     #[arg(long,value_parser=parse_vec,allow_hyphen_values=true,default_value="0,0,0")]
     #[serde(default)]
+    #[schemars(with = "[f32; 3]")]
     origin: Vec3,
     #[arg(long,value_parser=parse_vec,allow_hyphen_values=true)]
+    #[schemars(with = "[f32; 3]")]
     along: Vec3,
     #[arg(long,value_parser=parse_vec,allow_hyphen_values=true)]
+    #[schemars(with = "[f32; 3]")]
     normal: Vec3,
 }
 
-#[derive(Clone, Args, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[group(id = "ProfileArgs")]
 pub struct Profile {
-    #[command(flatten)]
     pub section: Section,
-    #[arg(long="knot", required=true, value_parser=parse_knot, allow_hyphen_values=true, value_name="DISTANCE,HEIGHT")]
     knots: Vec<(f32, f32)>,
-    #[arg(long, help = "Lateral half-width of the deformation in mm")]
     width: f32,
-    #[arg(long, help = "Depth of influence from the sampled surface in mm")]
     depth: f32,
-    #[arg(long, help = "Fade distance past each end of the curve in mm")]
     blend: f32,
-    #[arg(
-        long,
-        help = "Reject if any resulting knot misses its target by more than this many mm"
-    )]
     tolerance: Option<f32>,
-}
-
-fn parse_knot(text: &str) -> Result<(f32, f32)> {
-    let (x, y) = text
-        .split_once(',')
-        .ok_or_else(|| anyhow::anyhow!("expected distance,height"))?;
-    Ok((x.parse()?, y.parse()?))
 }
 
 fn fade(t: f32) -> f32 {
@@ -56,7 +42,7 @@ fn fade(t: f32) -> f32 {
 }
 
 impl Section {
-    fn coordinates(&self, mesh: &Mesh) -> Result<Vec<Vec3>> {
+    pub(crate) fn coordinates(&self, mesh: &Mesh) -> Result<Vec<Vec3>> {
         let u = self.along.normalize_or_zero();
         let n = self.normal.normalize_or_zero();
         ensure!(

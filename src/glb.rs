@@ -117,9 +117,9 @@ fn visit(node: &gltf::Node, world: Mat4, data: &[u8], out: &mut Objects) -> Resu
     Ok(())
 }
 
-#[derive(serde::Deserialize)]
+#[derive(schemars::JsonSchema, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Layer {
+pub(crate) struct Layer {
     name: String,
     include: Vec<String>,
     roughness: f32,
@@ -155,6 +155,8 @@ impl Layer {
 #[derive(Default)]
 pub(crate) struct Streams {
     pub uv: Vec<glam::Vec2>,
+    pub detail: Vec<glam::Vec4>,
+    pub axis: Vec<Vec3>,
     pub normals: Vec<Vec3>,
     pub tangents: Vec<glam::Vec4>,
 }
@@ -162,11 +164,13 @@ pub(crate) struct Streams {
 pub(crate) enum Pixels {
     Rgb(Vec<[u8; 3]>),
     Specular(Vec<u8>),
+    Rgba(Vec<[u8; 4]>),
 }
 
 impl Pixels {
     pub fn rgba(&self) -> Vec<[u8; 4]> {
         match self {
+            Self::Rgba(v) => v.clone(),
             Self::Rgb(rgb) => rgb.iter().map(|&[r, g, b]| [r, g, b, 255]).collect(),
             Self::Specular(alpha) => alpha.iter().map(|&a| [255, 255, 255, a]).collect(),
         }
@@ -181,11 +185,12 @@ pub(crate) struct Texture {
 }
 
 impl Texture {
-    fn png(&self) -> Result<Vec<u8>> {
+    pub(crate) fn png(&self) -> Result<Vec<u8>> {
         let mut data = Vec::new();
         let specular;
         let (channels, bytes) = match &self.pixels {
             Pixels::Rgb(rgb) => (png::ColorType::Rgb, bytemuck::cast_slice::<_, u8>(rgb)),
+            Pixels::Rgba(v) => (png::ColorType::Rgba, bytemuck::cast_slice(v)),
             Pixels::Specular(_) => {
                 specular = self.pixels.rgba();
                 (png::ColorType::Rgba, bytemuck::cast_slice(&specular))
@@ -203,13 +208,14 @@ impl Texture {
 
 #[derive(Default)]
 pub(crate) struct Prepared {
+    pub(crate) ktx2: Vec<Vec<u8>>,
     inputs: BTreeSet<PathBuf>,
     pub meshes: Objects,
     pub assignments: blake3::Hasher,
     pub source_faces: BTreeMap<String, Vec<Option<Vec<usize>>>>,
     pub streams: BTreeMap<String, Streams>,
     pub textures: Vec<Texture>,
-    extensions: BTreeSet<&'static str>,
+    pub(crate) extensions: BTreeSet<&'static str>,
     pub materials: BTreeMap<String, Value>,
     pub objects: BTreeMap<String, Vec<(String, usize)>>,
     pub report: Value,
@@ -392,10 +398,11 @@ pub(crate) fn prepare(
 ) -> Result<Prepared> {
     let mut pack = Prepared::default();
     let Some(path) = layout else {
-        pack.meshes.clone_from(parts);
-        for (name, mesh) in parts {
+        for (name, m) in parts {
+            let mesh = m.render_split();
             pack.objects
                 .insert(name.clone(), vec![(name.clone(), mesh.p.len())]);
+            pack.meshes.insert(name.clone(), mesh.into_owned());
             pack.materials.insert(name.clone(), default_material());
         }
         pack.report = json!({"meshes":parts.len(),"recipes":0,"textures":0,"surfaces":{}});
@@ -432,7 +439,8 @@ pub(crate) fn prepare(
             );
         }
     }
-    let has_regions = layout.iter().any(|l| l.region.is_some());
+    let has_regions =
+        layout.iter().any(|l| l.region.is_some()) || parts.values().any(|m| m.finish.is_some());
     let mut splits = 0usize;
     let mut used = BTreeSet::new();
     for (name, m) in parts {
@@ -525,7 +533,7 @@ pub(crate) fn prepare(
             } else {
                 let out = pack.meshes.entry(key.clone()).or_default();
                 if has_regions {
-                    assignment::constant(out, &mut pack.streams, key, m, faces);
+                    assignment::constant(out, &mut pack.streams, key, &m.render_split(), faces);
                 } else {
                     out.append(m);
                 }
@@ -572,12 +580,12 @@ pub fn arranged_export(
 pub fn export(parts: &Objects, path: &Path) -> Result<()> {
     write_glb(parts, path, &Prepared::default())
 }
-fn write_glb(parts: &Objects, path: &Path, pack: &Prepared) -> Result<()> {
+pub(crate) fn write_glb(parts: &Objects, path: &Path, pack: &Prepared) -> Result<()> {
     encode(
         parts.iter(),
         pack,
         pack.materials.values().collect(),
-        pack.textures.iter().collect(),
+        pack.textures.iter().map(Texture::png),
         || Ok(std::io::BufWriter::new(std::fs::File::create(path)?)),
     )
 }
@@ -605,7 +613,18 @@ pub(crate) fn chunk(pack: &Prepared, name: &String) -> Result<Vec<u8>> {
         std::iter::once((name, &pack.meshes[name])),
         pack,
         vec![&material],
-        used,
+        used.into_iter().map(Texture::png),
+        || Ok(&mut bytes),
+    )?;
+    Ok(bytes)
+}
+pub(crate) fn preview(pack: &Prepared, maps: &[PathBuf]) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    encode(
+        pack.meshes.iter(),
+        pack,
+        pack.materials.values().collect(),
+        maps.iter().map(|p| Ok(std::fs::read(p)?)),
         || Ok(&mut bytes),
     )?;
     Ok(bytes)
@@ -614,13 +633,14 @@ fn encode<'a, W: Write>(
     parts: impl Iterator<Item = (&'a String, &'a crate::mesh::Mesh)>,
     pack: &Prepared,
     materials: Vec<&Value>,
-    textures_used: Vec<&Texture>,
+    textures_used: impl Iterator<Item = Result<Vec<u8>>>,
     make_writer: impl FnOnce() -> Result<W>,
 ) -> Result<()> {
     let materials = (!materials.is_empty()).then_some(materials);
     let (mut nodes, mut meshes, mut accessors, mut views) = (vec![], vec![], vec![], vec![]);
     let mut bin = Vec::new();
     for (name, m) in parts {
+        let m = m.render_split();
         let id = nodes.len();
         let a = accessors.len();
         nodes.push(json!({"mesh":id,"name":name}));
@@ -671,10 +691,24 @@ fn encode<'a, W: Write>(
                 s.uv.len() == count && s.tangents.len() == count && s.normals.len() == count,
                 "invalid texture streams"
             );
+            ensure!(
+                (s.detail.is_empty() && s.axis.is_empty())
+                    || (s.detail.len() == count && s.axis.len() == count),
+                "incomplete directional attributes"
+            );
             for (key, kind, bytes) in [
+                (
+                    "_QW_DETAIL",
+                    "VEC4",
+                    bytemuck::cast_slice::<_, u8>(&s.detail),
+                ),
+                ("_QW_AXIS", "VEC3", bytemuck::cast_slice(&s.axis)),
                 ("TEXCOORD_0", "VEC2", bytemuck::cast_slice::<_, u8>(&s.uv)),
                 ("TANGENT", "VEC4", bytemuck::cast_slice(&s.tangents)),
             ] {
+                if bytes.is_empty() {
+                    continue;
+                }
                 meshes[id]["primitives"][0]["attributes"][key] = json!(accessors.len());
                 accessors.push(json!({"bufferView":views.len(),"componentType":5126,"count":count,"type":kind}));
                 views.push(json!({"buffer":0,"byteOffset":bin.len(),"byteLength":bytes.len(),"target":34962}));
@@ -685,11 +719,20 @@ fn encode<'a, W: Write>(
     let mut images = Vec::new();
     let mut textures = Vec::new();
     for image in textures_used {
-        let bytes = image.png()?;
-        textures.push(json!({"source":images.len(),"sampler":0}));
-        images.push(json!({"bufferView":views.len(),"mimeType":"image/png"}));
+        let png;
+        let bytes = if pack.ktx2.is_empty() {
+            textures.push(json!({"source":images.len(),"sampler":0}));
+            images.push(json!({"bufferView":views.len(),"mimeType":"image/png"}));
+            png = image?;
+            &png
+        } else {
+            let i = images.len();
+            textures.push(json!({"extensions":{"KHR_texture_basisu":{"source":i}},"sampler":0}));
+            images.push(json!({"bufferView":views.len(),"mimeType":"image/ktx2"}));
+            &pack.ktx2[i]
+        };
         views.push(json!({"buffer":0,"byteOffset":bin.len(),"byteLength":bytes.len()}));
-        bin.extend_from_slice(&bytes);
+        bin.extend_from_slice(bytes);
         bin.resize(bin.len().next_multiple_of(4), 0);
     }
     let mut doc = json!({
@@ -702,6 +745,9 @@ fn encode<'a, W: Write>(
         doc["images"] = json!(images);
         doc["textures"] = json!(textures);
         doc["samplers"] = json!([{"magFilter":9729,"minFilter":9987,"wrapS":10497,"wrapT":10497}]);
+    }
+    if !pack.ktx2.is_empty() {
+        doc["extensionsRequired"] = json!(["KHR_texture_basisu"]);
     }
     if !pack.extensions.is_empty() {
         doc["extensionsUsed"] = json!(pack.extensions);
@@ -795,6 +841,40 @@ mod preparation {
         parts.get_mut("left").unwrap().colors[0] = Vec3::ZERO;
         assert_ne!(moved, revision(&parts, "first")?);
         fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn directional_glb_round_trip() -> Result<()> {
+        let (parts, _) = fixture();
+        let mut pack = Prepared::default();
+        let mesh = &parts["left"];
+        let n = mesh.p.len();
+        pack.streams.insert(
+            "left".into(),
+            Streams {
+                uv: vec![glam::Vec2::ZERO; n],
+                detail: vec![glam::Vec4::ONE; n],
+                axis: vec![Vec3::X; n],
+                normals: mesh.shading_normals(),
+                tangents: vec![glam::Vec4::new(1., 0., 0., 1.); n],
+            },
+        );
+        let mut bytes = vec![];
+        encode(parts.iter(), &pack, vec![], std::iter::empty(), || {
+            Ok(&mut bytes)
+        })?;
+        let doc = gltf::Gltf::from_slice(&bytes)?;
+        let prim = doc.meshes().next().unwrap().primitives().next().unwrap();
+        for key in ["QW_AXIS", "QW_DETAIL"] {
+            assert_eq!(
+                prim.get(&gltf::Semantic::Extras(key.into()))
+                    .unwrap()
+                    .count(),
+                n
+            );
+        }
+        assert_eq!(load(&bytes)?.len(), parts.len());
         Ok(())
     }
 
